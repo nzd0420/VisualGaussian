@@ -324,6 +324,6 @@ All code in this repository was written during the hackathon. Early tests used a
 installation that already existed on the GPU machine and three phone-captured test
 scenes from before it; neither is in the repository.
 
-## License
+## Third-party code
 
-[MIT](LICENSE). The vendored three.js and Spark in `viewer/vendor/` keep their own MIT licenses.
+The three.js r180 and Spark 2.4.0 bundled in `viewer/vendor/` keep their own MIT licenses.

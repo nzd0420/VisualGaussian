@@ -237,6 +237,6 @@ demo/                   演示视频是怎么做的:分镜、离线渲染、剪�
 
 本仓库中的全部代码都是在黑客松期间编写的。早期测试用到了 GPU 机器上已有的 gsplat 安装和三个比赛前用手机拍摄的测试场景,两者都不在本仓库中。
 
-## 许可证
+## 第三方代码
 
-[MIT](LICENSE)。`viewer/vendor/` 中打包的 three.js 和 Spark 保留各自的 MIT 许可证。
+`viewer/vendor/` 中打包的 three.js r180 和 Spark 2.4.0 保留各自的 MIT 许可证。
