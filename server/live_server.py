@@ -6,7 +6,8 @@ headset can watch the reconstruction form while it is being optimised.
 
     python live_server.py --port 8765 --scene succulent=/path/to/colmap/processed
 
-Only the standard library, torch, gsplat, fused_ssim, numpy and OpenCV are needed.
+Only the standard library, torch, gsplat, numpy and OpenCV are needed; fused_ssim is used
+when it is installed.
 """
 from __future__ import annotations
 
@@ -30,9 +31,35 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
-from fused_ssim import fused_ssim
 from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
+
+try:
+    from fused_ssim import fused_ssim
+except ImportError:
+    # fused-ssim has no prebuilt wheels (on Windows it needs the CUDA toolkit and MSVC to
+    # build). The same SSIM in plain PyTorch: 11x11 Gaussian window, sigma 1.5.
+    def fused_ssim(img1, img2, padding="valid"):
+        coords = torch.arange(11, dtype=img1.dtype, device=img1.device) - 5
+        g = torch.exp(-(coords**2) / (2 * 1.5**2))
+        g = g / g.sum()
+        channels = img1.shape[1]
+        window = (g[:, None] * g[None, :]).expand(channels, 1, 11, 11).contiguous()
+        pad = 0 if padding == "valid" else 5
+
+        def blur(x):
+            return F.conv2d(x, window, padding=pad, groups=channels)
+
+        mu1, mu2 = blur(img1), blur(img2)
+        mu1_sq, mu2_sq, mu12 = mu1 * mu1, mu2 * mu2, mu1 * mu2
+        sigma1_sq = blur(img1 * img1) - mu1_sq
+        sigma2_sq = blur(img2 * img2) - mu2_sq
+        sigma12 = blur(img1 * img2) - mu12
+        c1, c2 = 0.01**2, 0.03**2
+        ssim_map = ((2 * mu12 + c1) * (2 * sigma12 + c2)) / (
+            (mu1_sq + mu2_sq + c1) * (sigma1_sq + sigma2_sq + c2)
+        )
+        return ssim_map.mean()
 
 SH_C0 = 0.28209479177387814
 DEVICE = "cuda"
@@ -121,11 +148,32 @@ def _real_world(data_dir: str, parser):
     return to_world.tolist(), float(np.percentile(heights, 98)), False  # y points down
 
 
+def _patch_pycolmap_for_windows():
+    """The pycolmap that gsplat's parser uses reads COLMAP's 8-byte counts with struct
+    format 'L', which is 8 bytes on Linux but 4 on Windows. Read them as 'Q' there."""
+    import struct
+    import types
+
+    from pycolmap import scene_manager
+
+    if isinstance(scene_manager.struct, types.SimpleNamespace):
+        return
+    fix = lambda fmt: fmt.replace("L", "Q")  # noqa: E731
+    scene_manager.struct = types.SimpleNamespace(
+        pack=lambda fmt, *values: struct.pack(fix(fmt), *values),
+        unpack=lambda fmt, data: struct.unpack(fix(fmt), data),
+        Struct=lambda fmt: struct.Struct(fix(fmt)),
+    )
+
+
 def load_colmap_scene(name: str, data_dir: str, examples_dir: str, max_size: int) -> Scene:
     """Load an undistorted COLMAP workspace (images/ + sparse/) with gsplat's parser."""
     if examples_dir not in sys.path:
         sys.path.insert(0, examples_dir)
     from datasets.colmap import Parser  # gsplat/examples
+
+    if os.name == "nt":
+        _patch_pycolmap_for_windows()
 
     parser = Parser(data_dir=data_dir, factor=1, normalize=True, test_every=8)
     loaded = _load_images(parser.image_paths, max_size)
@@ -752,7 +800,7 @@ def make_handler(app: App):
                     self.wfile.write(message(header, payload))
                     self.wfile.flush()
                     flight.append(((run, seq), len(payload), time.time()))
-            except (BrokenPipeError, ConnectionResetError):
+            except ConnectionError:  # broken pipe, reset, or aborted (Windows)
                 pass
             finally:
                 with app.ack_cond:
@@ -778,7 +826,7 @@ def make_handler(app: App):
                 try:
                     while chunk := file.read(1 << 16):
                         self.wfile.write(chunk)
-                except (BrokenPipeError, ConnectionResetError):
+                except ConnectionError:  # broken pipe, reset, or aborted (Windows)
                     self.close_connection = True
 
         def _heartbeat(self, run):

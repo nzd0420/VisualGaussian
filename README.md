@@ -71,8 +71,11 @@ so a slow connection shows fewer, newer frames instead of falling behind the tra
 | B / Y | Switch between the real room and the reconstruction, with a fade through black |
 | A / X | Switch between room scale and a table-top hologram |
 | Thumbstick press | Reset: stop training, clear everything, ready for a new scan |
-| Grip | Slide the scene (room scale) or move the hologram |
-| Both grips | Turn the scene (room scale) or resize the hologram |
+| Grip | Move the hologram, or slide a room-scale scene that needs lining up by hand |
+| Both grips | Resize the hologram, or turn that scene |
+
+A scene scanned in the current AR session is already where the real room is, so the
+grips do not move it: it cannot be knocked out of line by accident.
 
 While scanning, a readout in front of the eyes counts the photos and small markers show
 where each one was taken. When the first frame of the reconstruction arrives the real
@@ -82,6 +85,13 @@ transparent in an AR session.
 
 The same page works in a desktop browser: orbit with the mouse, or follow the path that
 was walked during the scan in first person.
+
+To watch what the headset shows from the computer, open `http://localhost:8090/mirror.html`
+there (or follow "headset view" on the page). While it is open, the headset draws the
+scene from where its left passthrough camera is, over that camera's picture, and sends it
+about 8 times a second as a 512-pixel JPEG. The two line up as they do in the headset:
+the real room where it is visible, the reconstruction where it is shown. With no mirror
+page open the headset draws and sends nothing extra.
 
 ## Measured
 
@@ -152,8 +162,10 @@ and open the address it prints. Anyone who has that address can use the page, so
 the tunnel when you are done. On the page press **Enable scanning** and allow the camera,
 then **Enter AR**.
 
-Set the headset's boundary to room scale and draw it generously. With the small
-stationary boundary, stepping outside pauses the AR session, and the photos taken during
+The page asks for an `unbounded` reference space: the headset asks for no boundary and
+keeps tracking however far you walk, so there is nothing to set up. A browser without it
+gets `local-floor`, and then the boundary applies: set it to room scale and draw it
+generously, because stepping outside pauses the AR session, and the photos taken during
 the pause have no head pose.
 
 `scripts/quest_cameras.json` holds the lens calibration of our headset. To read another
@@ -164,7 +176,41 @@ adb shell dumpsys media.camera
 ```
 
 and copy `android.lens.intrinsicCalibration`, `poseTranslation` and `poseRotation` of
-cameras 50 and 51 into it.
+cameras 50 and 51 into it, with `width` and `height` set to the size those intrinsics
+are for (`android.sensor.info.preCorrectionActiveArraySize`). A browser stream of another
+aspect ratio, such as 4:3 from a square sensor, is taken to be its centre crop.
+
+### On one computer
+
+With an NVIDIA GPU in the computer itself, there is no GPU machine, SSH or tunnel: the
+training server runs next to the viewer, and scans are trained from `scenes/` without an
+upload. Tested on Windows 11 with an RTX 4060 Laptop GPU (8 GB). gsplat has prebuilt
+Windows wheels for Python 3.10 and PyTorch 2.4, so nothing is compiled:
+
+```bash
+conda create -n darkroom python=3.10
+conda activate darkroom
+pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cu124
+pip install https://github.com/nerfstudio-project/gsplat/releases/download/v1.5.3/gsplat-1.5.3%2Bpt24cu124-cp310-cp310-win_amd64.whl
+pip install "numpy<2" opencv-python scikit-learn imageio tqdm pillow git+https://github.com/rmbrualla/pycolmap@cc7ea4b7301720ac29287dbe450952511b32125e
+git clone --depth 1 --branch v1.5.3 https://github.com/nerfstudio-project/gsplat.git third_party/gsplat
+```
+
+`fused-ssim` is optional: without it the server uses the same SSIM written in PyTorch.
+Also `pip install cryptography`, for the certificate below. Then start both servers with
+
+```bash
+python scripts/run_local.py      # prints https://<this computer's address>:8090
+```
+
+The page is served over HTTPS on the local network with a self-signed certificate, made
+on the first run and kept in `certs/`. With the headset on the same Wi-Fi, open the
+printed address in the Quest browser, go past the warning about the certificate once
+(Advanced, then proceed), and it is a secure page: WebXR and the passthrough cameras work
+with no cable. Windows asks whether Python may accept connections; allow it. Anyone on
+the same network can open the page too, including the photos of a scan.
+`python scripts/run_local.py --usb` serves plain `http://localhost:8090` instead, for
+`adb reverse tcp:8090 tcp:8090` over a cable.
 
 ### Other ways to get a scene
 
@@ -207,8 +253,9 @@ viewer/
 scripts/                what runs on the computer in between
   dev_proxy.py          serves the viewer, forwards /api, receives scans, serves recordings
   webxr_scan.py         photos and head poses -> COLMAP workspace -> upload -> start training
-  quest_cameras.json    lens calibration of a Quest 3S
+  quest_cameras.json    lens calibration of our Quest 3
   deploy.sh, tunnel.sh  start the server on the GPU machine; forward its port
+  run_local.py          run the training server and the viewer together, on one computer
   config.sh             shared settings, read from local.env (see local.env.example)
   calibrate_scan.py     measures the camera-to-pose time offset on a recorded scan
   pull_capture.sh       copy an OpenQuestCapture recording off the headset
@@ -242,6 +289,9 @@ Training server:
 | `POST /scan/finish?id=` | The head pose history; starts conversion, upload and training |
 | `GET /scan/status`, `POST /scan/reset` | Where the scan is in that pipeline; forget it |
 | `GET /recordings/NAME.lspl` | A local recording, for playback |
+| `POST /mirror/frame` | One JPEG of the headset's view; answers whether anyone is watching |
+| `GET /mirror/stream`, `GET /mirror/status` | The headset's view as MJPEG; the frame count (asking it counts as watching) |
+| `GET /mirror/lens?w=&h=` | Where the left passthrough camera is on the head, and its field of view |
 
 A stream, and a recording file, is a sequence of messages: the bytes `LSPL`, a
 little-endian u32 header length, a JSON header, then `bytes` of payload. A payload holds
@@ -261,7 +311,7 @@ that every 20th step is shown live, at the cost of a run about three times longe
   reach it, and late in training only one or two frames a second came back.
 - **One session.** A scan lines up by itself only within the AR session it was made in.
   After leaving and re-entering AR it has to be lined up by hand.
-- It has been run on one Quest 3S.
+- It has been run on one Quest 3S and one Quest 3.
 
 ## Credits
 

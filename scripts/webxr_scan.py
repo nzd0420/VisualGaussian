@@ -35,6 +35,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 CAPTURES = ROOT / "captures"
+SCENES = ROOT / "scenes"  # with no GPU machine: the local training server's --scenes-dir
 
 
 def settings() -> dict:
@@ -106,10 +107,16 @@ class Lens:
     """One passthrough camera: intrinsics for a given image size, and its pose in the head."""
 
     def __init__(self, calibration: dict, width: int, height: int):
-        scale = width / calibration["width"]
+        # The browser's image is the centre of the calibrated sensor image, cropped to the
+        # requested aspect (a 4:3 stream from a square sensor on the Quest 3), then scaled.
+        sensor_w, sensor_h = calibration["width"], calibration["height"]
+        scale = max(width / sensor_w, height / sensor_h)
+        crop_x = (sensor_w - width / scale) / 2
+        crop_y = (sensor_h - height / scale) / 2
         self.width, self.height = width, height
         self.fx, self.fy = calibration["fx"] * scale, calibration["fy"] * scale
-        self.cx, self.cy = calibration["cx"] * scale, calibration["cy"] * scale
+        self.cx = (calibration["cx"] - crop_x) * scale
+        self.cy = (calibration["cy"] - crop_y) * scale
         t, r = calibration["translation"], calibration["rotation"]
         # Android lens pose -> a Unity camera in the head frame (see quest_to_colmap.py).
         self.t_head = np.array([t[0], t[1], -t[2]])
@@ -308,6 +315,16 @@ def photo_poses(scan_dir: Path, calibration: dict, latency_ms: float, side: str 
     return {"photos": photos, "fov": fov}
 
 
+def lens_in_head(calibration: dict, width: int, height: int, side: str = "left") -> dict:
+    """Where one camera sits on the head, in three.js axes, and its vertical field of view
+    for an image of this size: a headset page can draw the scene as that camera sees it."""
+    lens = Lens(calibration[side], width, height)
+    R, C = lens.pose(np.eye(3), np.zeros(3))  # with the head at the origin, looking ahead
+    w, x, y, z = matrix_to_qvec(FLIP @ R @ FLIP)
+    fov = float(np.degrees(2 * np.arctan(height / 2 / lens.fy)))
+    return {"p": (FLIP @ C).tolist(), "q": [x, y, z, w], "fov": fov, "aspect": width / height}
+
+
 class Scans:
     """Receives scans from the viewer and turns each into a training run."""
 
@@ -366,18 +383,20 @@ class Scans:
 
     def _process(self, scan_id: str, options: dict):
         try:
-            scan_dir, out = CAPTURES / scan_id, CAPTURES / f"{scan_id}_colmap"
+            # With no GPU machine the training server runs here and reads scenes/ itself.
+            local = not self.ssh_host
+            scan_dir = CAPTURES / scan_id
+            out = SCENES / scan_id if local else CAPTURES / f"{scan_id}_colmap"
             self._set(scan_id, "building")
             summary = build_workspace(scan_dir, out, self.calibration,
                                       float(options.get("latency_ms", self.latency_ms)))
-            if not self.ssh_host:
-                raise RuntimeError("no GPU machine set: put GPU_HOST in scripts/local.env")
-            self._set(scan_id, "uploading", frames=summary["frames"])
-            remote = f"{self.remote_dir}/scenes/{scan_id}"
-            subprocess.run(["ssh", "-o", "BatchMode=yes", self.ssh_host, f"mkdir -p {remote}"],
-                           check=True, timeout=60)
-            subprocess.run(["rsync", "-az", "--delete", f"{out}/", f"{self.ssh_host}:{remote}/"],
-                           check=True, timeout=900)
+            if not local:
+                self._set(scan_id, "uploading", frames=summary["frames"])
+                remote = f"{self.remote_dir}/scenes/{scan_id}"
+                subprocess.run(["ssh", "-o", "BatchMode=yes", self.ssh_host, f"mkdir -p {remote}"],
+                               check=True, timeout=60)
+                subprocess.run(["rsync", "-az", "--delete", f"{out}/", f"{self.ssh_host}:{remote}/"],
+                               check=True, timeout=900)
             self._set(scan_id, "starting", frames=summary["frames"])
             body = json.dumps({"scene": scan_id, "max_steps": int(options.get("steps", self.steps)),
                                "record": bool(options.get("record", False))})

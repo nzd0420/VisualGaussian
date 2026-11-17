@@ -1248,11 +1248,14 @@ function drawBoard(r) {
 // is off unless the page is opened with ?depth in the address.
 const DEPTH_REQUESTED = new URLSearchParams(location.search).has("depth");
 
+// "unbounded": the headset asks for no boundary and keeps tracking however far the
+// person walks, so a scan can cover more than one room. A browser without it gets
+// "local-floor", as before (see the fallback after this).
 const xr = new SparkXr({
   renderer,
   mode: "arvr",
   element: $("xr"),
-  referenceSpaceType: "local-floor",
+  referenceSpaceType: "unbounded",
   frameBufferScaleFactor: 0.7,
   sessionInit: DEPTH_REQUESTED ? {
     optionalFeatures: ["depth-sensing"],
@@ -1277,6 +1280,20 @@ const xr = new SparkXr({
     setTimeout(placeStage, 300);
   },
 });
+// SparkXr makes its reference space a required feature, so a browser that does not offer
+// "unbounded" refuses the session: ask again with "local-floor".
+const toggleXr = xr.toggleXr.bind(xr);
+xr.toggleXr = async () => {
+  const entering = !xr.session;
+  await toggleXr();
+  const required = xr.sessionInit?.requiredFeatures || [];
+  if (entering && !xr.session && required.includes("unbounded")) {
+    console.warn("no unbounded reference space here; using local-floor");
+    xr.sessionInit.requiredFeatures = required.map((f) => (f === "unbounded" ? "local-floor" : f));
+    renderer.xr.setReferenceSpaceType("local-floor");
+    await toggleXr();
+  }
+};
 // three.js would use the depth map to hide virtual things behind real surfaces. The
 // reconstruction sits exactly on those surfaces, so it must not be hidden by them.
 renderer.xr.getDepthSensingMesh = () => null;
@@ -1284,7 +1301,8 @@ renderer.xr.getDepthSensingMesh = () => null;
 window.liveSplat = { xr, spark, packed, mesh, content, state, scan, depth, fly, view, camera, THREE, PackedSplats, SplatMesh };
 
 // Hologram: grip moves it, both grips resize it. Room: grip slides the whole scene, both
-// grips also turn it about the vertical, to line it up with the real room.
+// grips also turn it about the vertical, to line it up with the real room. A scene
+// scanned in this AR session is already lined up, so there the grips do nothing.
 // Trigger starts and finishes a scan. A/X switches hologram and room; B/Y hides the real
 // room; pressing a thumbstick resets everything, ready for a new scan.
 const hands = [0, 1].map((index) => {
@@ -1312,6 +1330,10 @@ function regrab() {
   const held = hands.filter((hand) => hand.squeezing);
   scene.attach(stage);
   pinch = null;
+  if (anchored()) {
+    drag = null;
+    return;
+  }
   if (inRoom()) {
     if (drag && !held.length) saveAlignment();
     drag = held.length
@@ -1363,6 +1385,106 @@ function pollButtons() {
   }
 }
 
+// ---------------------------------------------------------------- mirror
+
+// While /mirror.html is open on the computer, the headset sends it what it shows: the
+// scene drawn from where the left passthrough camera is, over that camera's picture, so
+// the two line up as they do in the headset. Nothing is drawn or sent while nobody watches.
+const MIRROR = { everyMs: 125, size: 512, askMs: 2000 };
+const mirror = { wanted: false, askedAt: 0, busy: false, lastAt: 0, lensFor: "",
+  camera: new THREE.PerspectiveCamera(70, 1, 0.02, 100), target: null, pixels: null, canvas: null };
+camera.add(mirror.camera); // follows the head; placed where the left camera sits on it
+
+async function askMirror(body = null) {
+  try {
+    const reply = await fetch("/mirror/frame", { method: "POST", body });
+    mirror.wanted = !!(await reply.json()).wanted;
+  } catch {
+    mirror.wanted = false;
+  }
+}
+
+async function placeMirrorCamera(video) {
+  const width = video?.videoWidth || SCAN.size, height = video?.videoHeight || SCAN.size;
+  const key = `${width}x${height}`;
+  if (mirror.lensFor === key) return;
+  mirror.lensFor = key;
+  try {
+    const lens = await (await fetch(`/mirror/lens?w=${width}&h=${height}`)).json();
+    mirror.camera.position.fromArray(lens.p);
+    mirror.camera.quaternion.fromArray(lens.q);
+    mirror.camera.fov = lens.fov;
+    mirror.camera.aspect = lens.aspect;
+    mirror.camera.updateProjectionMatrix();
+    const w = MIRROR.size, h = Math.round(MIRROR.size / lens.aspect);
+    mirror.target?.dispose();
+    mirror.target = new THREE.WebGLRenderTarget(w, h);
+    mirror.pixels = new Uint8Array(w * h * 4);
+    mirror.canvas = new OffscreenCanvas(w, h);
+  } catch {
+    mirror.lensFor = "";
+  }
+}
+
+// Called after each AR frame is drawn.
+function mirrorFrame() {
+  const now = performance.now();
+  if (!mirror.wanted) {
+    if (now - mirror.askedAt > MIRROR.askMs) {
+      mirror.askedAt = now;
+      askMirror();
+    }
+    return;
+  }
+  if (mirror.busy || now - mirror.lastAt < MIRROR.everyMs) return;
+  const video = scan.cameras.find((c) => c.side === "left")?.video;
+  placeMirrorCamera(video);
+  if (!mirror.target) return;
+  mirror.lastAt = now;
+  mirror.busy = true;
+  // A plain render into a texture: with XR off for a moment three.js uses this camera
+  // instead of the two eyes. The headset's own frame is already drawn.
+  const before = renderer.getRenderTarget();
+  renderer.xr.enabled = false;
+  renderer.setRenderTarget(mirror.target);
+  renderer.render(scene, mirror.camera);
+  renderer.setRenderTarget(before);
+  renderer.xr.enabled = true;
+  sendMirror(video).catch(() => { mirror.wanted = false; })
+    .finally(() => { mirror.busy = false; });
+}
+
+async function sendMirror(video) {
+  const { width, height } = mirror.target;
+  const src = await renderer.readRenderTargetPixelsAsync(mirror.target, 0, 0, width, height,
+    mirror.pixels);
+  // WebGL rows run bottom to top, and the colours are premultiplied by alpha.
+  const image = new ImageData(width, height);
+  const dst = image.data, row = width * 4;
+  for (let y = 0; y < height; y++) {
+    const from = (height - 1 - y) * row, to = y * row;
+    for (let i = 0; i < row; i += 4) {
+      const alpha = src[from + i + 3];
+      const k = alpha ? 255 / alpha : 0;
+      dst[to + i] = src[from + i] * k;
+      dst[to + i + 1] = src[from + i + 1] * k;
+      dst[to + i + 2] = src[from + i + 2] * k;
+      dst[to + i + 3] = alpha;
+    }
+  }
+  const drawn = await createImageBitmap(image);
+  const g = mirror.canvas.getContext("2d");
+  if (video?.videoWidth) {
+    g.drawImage(video, 0, 0, width, height); // the real room, where nothing hides it
+  } else {
+    g.fillStyle = "#16181d"; // cameras off: no picture of the room
+    g.fillRect(0, 0, width, height);
+  }
+  g.drawImage(drawn, 0, 0);
+  drawn.close();
+  await askMirror(await mirror.canvas.convertToBlob({ type: "image/jpeg", quality: 0.72 }));
+}
+
 const VERTICAL = new THREE.Vector3(0, 1, 0);
 
 let lastFrameAt = performance.now();
@@ -1380,7 +1502,7 @@ renderer.setAnimationLoop((time, frame) => {
     const scale = THREE.MathUtils.clamp(pinch.scale * handDistance() / pinch.distance, 0.2, 8);
     stage.scale.setScalar(scale);
   }
-  if (drag) {
+  if (drag && !anchored()) {
     const now = grasp(drag.held);
     const turn = drag.held.length === 2 ? now.heading - drag.heading : 0;
     stage.rotation.set(0, drag.yaw + turn, 0);
@@ -1392,6 +1514,7 @@ renderer.setAnimationLoop((time, frame) => {
   controls.enabled = !flying && !renderer.xr.isPresenting;
   if (!renderer.xr.isPresenting && !flying) controls.update();
   renderer.render(scene, camera);
+  if (renderer.xr.isPresenting) mirrorFrame();
 });
 
 followStatus();

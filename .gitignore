@@ -5,6 +5,11 @@ scripts/local.env
 captures/
 recordings/
 logs/
+scenes/
+certs/
+
+# gsplat's examples folder, fetched for running on one computer
+third_party/
 
 # Demo video material: clips, renders and finished cuts are large and stay local
 demo/footage/

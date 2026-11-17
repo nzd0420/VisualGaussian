@@ -44,12 +44,16 @@ Quest 浏览器 (WebXR 网页)  ──►  一台电脑: scripts/dev_proxy.py  �
 | B / Y | 在真实房间和重建结果之间切换,经过黑场渐变 |
 | A / X | 在房间尺度和桌面全息之间切换 |
 | 按下摇杆 | 重置:停止训练,清空一切,准备新的扫描 |
-| 握把 | 平移场景(房间尺度)或移动全息模型 |
-| 双手握把 | 旋转场景(房间尺度)或缩放全息模型 |
+| 握把 | 移动全息模型,或平移需要手动对齐的房间尺度场景 |
+| 双手握把 | 缩放全息模型,或旋转那种场景 |
+
+在当前 AR 会话里扫描的场景本来就和真实房间对齐,所以握把不会移动它,不会被误触弄歪。
 
 扫描时,视野前方的信息板显示已拍的照片数,每张照片的拍摄位置会留下一个小标记。重建结果的第一帧到达时,真实房间被隐藏,此后两者不会叠在一起显示。隐藏的办法是在观看者周围放一个黑色球壳,因为 three.js 在 AR 会话里总是把背景清成透明。
 
 同一个页面也能在桌面浏览器里用:鼠标拖动旋转,或者以第一人称沿着扫描时走过的路径移动。
+
+想在电脑上看头显里的画面,就在电脑上打开 `http://localhost:8090/mirror.html`(或点页面上的 "headset view")。页面开着时,头显会从左侧透视相机的位置渲染场景,叠在这个相机拍到的画面上,每秒约 8 次以 512 像素的 JPEG 发回。两者的对齐方式和头显里一样:看得到真实房间的地方是房间,显示重建的地方是重建。没有打开这个页面时,头显不会多渲染、多发送任何东西。
 
 ## 实测数据
 
@@ -111,7 +115,7 @@ cloudflared tunnel --url http://localhost:8090
 
 然后打开它输出的地址。知道这个地址的人都能使用页面,用完请关闭隧道。在页面上点 **Enable scanning** 并允许使用相机,再点 **Enter AR**。
 
-请把头显的边界设为房间边界(Roomscale),并画得大一些。用小的原地边界时,走出去会暂停 AR 会话,暂停期间拍的照片没有头部位姿。
+页面请求的是 `unbounded`(无边界)参考空间:头显不要求设置边界,走多远都会持续追踪,不需要任何设置。不支持它的浏览器会退回 `local-floor`,这时边界仍然有效:请设为房间边界(Roomscale)并画得大一些,因为走出边界会暂停 AR 会话,暂停期间拍的照片没有头部位姿。
 
 `scripts/quest_cameras.json` 是我们这台头显的镜头标定。读取另一台头显的标定:
 
@@ -119,7 +123,28 @@ cloudflared tunnel --url http://localhost:8090
 adb shell dumpsys media.camera
 ```
 
-把 50 号和 51 号相机的 `android.lens.intrinsicCalibration`、`poseTranslation` 和 `poseRotation` 填进去。
+把 50 号和 51 号相机的 `android.lens.intrinsicCalibration`、`poseTranslation` 和 `poseRotation` 填进去,`width` 和 `height` 填这组内参对应的尺寸(`android.sensor.info.preCorrectionActiveArraySize`)。浏览器给出的画面若宽高比不同(例如方形传感器出 4:3 的流),按中心裁剪处理。
+
+### 只用一台电脑
+
+如果电脑本身就有 NVIDIA 显卡,就不需要 GPU 机器、SSH 和隧道:训练服务器和观看端跑在同一台电脑上,扫描直接从 `scenes/` 训练,不用上传。已在 Windows 11 + RTX 4060 笔记本显卡(8 GB)上跑通。gsplat 有 Python 3.10、PyTorch 2.4 的 Windows 预编译包,不需要编译:
+
+```bash
+conda create -n darkroom python=3.10
+conda activate darkroom
+pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cu124
+pip install https://github.com/nerfstudio-project/gsplat/releases/download/v1.5.3/gsplat-1.5.3%2Bpt24cu124-cp310-cp310-win_amd64.whl
+pip install "numpy<2" opencv-python scikit-learn imageio tqdm pillow git+https://github.com/rmbrualla/pycolmap@cc7ea4b7301720ac29287dbe450952511b32125e
+git clone --depth 1 --branch v1.5.3 https://github.com/nerfstudio-project/gsplat.git third_party/gsplat
+```
+
+`fused-ssim` 可以不装:没有它时服务器用 PyTorch 写的同一个 SSIM。另外装上 `pip install cryptography`,用来生成下面的证书。然后用
+
+```bash
+python scripts/run_local.py      # 打印 https://<这台电脑的地址>:8090
+```
+
+启动两个服务。页面以 HTTPS 在局域网里提供,证书是自签名的,第一次运行时生成,存在 `certs/`。头显连同一个 Wi-Fi,在 Quest 浏览器里打开打印出来的地址,第一次点过证书警告(高级 → 继续前往),之后就是安全页面:WebXR 和透视相机都能用,不需要数据线。Windows 会询问是否允许 Python 接受连接,请允许。同一网络里的其他人也能打开这个页面,包括扫描的照片。`python scripts/run_local.py --usb` 则只提供 `http://localhost:8090`,用于数据线加 `adb reverse tcp:8090 tcp:8090`。
 
 ### 获取场景的其他方式
 
@@ -153,8 +178,9 @@ viewer/
 scripts/                运行在中间那台电脑上的部分
   dev_proxy.py          提供观看页面、转发 /api、接收扫描、提供录像
   webxr_scan.py         照片和头部位姿 -> COLMAP 工作区 -> 上传 -> 启动训练
-  quest_cameras.json    一台 Quest 3S 的镜头标定
+  quest_cameras.json    我们那台 Quest 3 的镜头标定
   deploy.sh, tunnel.sh  在 GPU 机器上启动服务;转发它的端口
+  run_local.py          在同一台电脑上同时启动训练服务器和观看端
   config.sh             共用设置,从 local.env 读取(见 local.env.example)
   calibrate_scan.py     在一次录下的扫描上测量相机与位姿的时间差
   pull_capture.sh       把 OpenQuestCapture 的录制从头显拷出
@@ -188,6 +214,9 @@ demo/                   演示视频是怎么做的:分镜、离线渲染、剪�
 | `POST /scan/finish?id=` | 头部位姿记录;随后开始转换、上传和训练 |
 | `GET /scan/status`、`POST /scan/reset` | 这次扫描进行到哪一步;放弃它 |
 | `GET /recordings/NAME.lspl` | 本地录像,用于回放 |
+| `POST /mirror/frame` | 头显画面的一帧 JPEG;回复是否有人在看 |
+| `GET /mirror/stream`, `GET /mirror/status` | 头显画面的 MJPEG 流;帧计数(请求它即算作在看) |
+| `GET /mirror/lens?w=&h=` | 左侧透视相机在头上的位置和视场角 |
 
 帧流和录像文件都是一串消息:四个字节 `LSPL`,小端 u32 的头部长度,JSON 头部,然后是 `bytes` 字节的数据。数据解压后是 16 列、每列 `gaussians` 个字节;把它们逐字节加到上一帧对应的行上(模 256),就得到新的一帧。`"pace": true` 会让训练等待观看端,保证每 20 步都实时显示,代价是训练时间大约变成三倍。
 
@@ -197,7 +226,7 @@ demo/                   演示视频是怎么做的:分镜、离线渲染、剪�
 - **画质。** 扫描结果在 23 到 26 dB 之间:能认出来,近看文字可读,细节偏软。头部位姿直接使用追踪结果,没有做优化。
 - **离 GPU 太远。** 我们的 GPU 在另一个大洲。照片要将近一分钟才能传过去,训练后期每秒只能回传一两帧。
 - **只在一次会话内有效。** 一次扫描只在它所在的 AR 会话内自动对齐。退出再进入 AR 后需要手动对齐。
-- 只在一台 Quest 3S 上运行过。
+- 只在一台 Quest 3S 和一台 Quest 3 上运行过。
 
 ## 致谢
 
