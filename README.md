@@ -311,7 +311,11 @@ docs/
 app/                    the headset app, a Unity project (in progress; see "The headset app")
   Assets/Darkroom/      Splats.shader, SplatCloud.cs: draw the streamed Gaussians, sorted
                         LsplStream.cs: the frame stream; DarkroomViewer.cs: ties them together
-  Assets/Editor/        StreamCapture.cs: the command-line check behind app_check.py
+                        Scanner.cs: the scan (photos, the head's path, sending them)
+                        Headset.cs: floor-level tracking, render scale; Hud.cs: the readout
+                        Controls.cs: the buttons and the fade; Backdrop.shader: the black
+  Assets/Editor/        ProjectSetup.cs: set up for a Quest and build, from the command line
+                        StreamCapture.cs: the command-line check behind app_check.py
 demo/                   how the demo video was made: storyboard, offline renders, the cut
 ```
 
@@ -319,11 +323,93 @@ demo/                   how the demo video was made: storyboard, offline renders
 
 ## The headset app
 
-`app/` is the start of a native app for the headset, to replace the web page there. So far
-it has the part that shows a scene: it follows the same frame stream, decodes the same
-16-byte Gaussians and draws them with the projection Spark uses, sorted back to front by
-a Burst job. It has only run in the Unity editor on a Mac, not on a headset: there is no
-scanning, no passthrough and no stereo yet.
+`app/` is a native app for the headset, to replace the web page there. It scans, and it
+shows what is trained: it follows the same frame stream, decodes the same 16-byte
+Gaussians and draws them with the projection Spark uses, sorted back to front by a Burst
+job. With passthrough on, it shows either the real room or the reconstruction at real
+size where it was scanned, never one over the other.
+
+| Button | What it does |
+|---|---|
+| Trigger | Start a scan; pull again to finish it and start training |
+| B / Y | Switch between the real room and the reconstruction, fading through black |
+| A / X | Room scale, or a hologram on a table top in front of you |
+| Thumbstick press | Reset: stop training and forget the scene |
+
+Tried on a Quest 3: the buttons switch as described and the real room shows through. With
+passthrough on and the reconstruction showing, 180,000 of 300,000 Gaussians in view, it
+holds 72 frames a second with 8.8 ms of GPU time a frame (10.0 at most). Moving and
+resizing the hologram with the grips, which the web viewer has, is not there yet.
+
+**Scanning** sends the server what the web viewer sends, so the server turns it into a
+training scene the same way: photos from both passthrough cameras, about one from each
+every 450 ms (none while the head turns faster than 40 degrees a second), and the head's
+pose on every frame. Unity's OpenXR Meta package gives the pictures, their intrinsics and
+their timestamps but no camera pose, which is why the pose again comes from the head's
+path and the lens positions in `scripts/quest_cameras.json`. The app sends each photo's
+intrinsics with it; the head poses go out in WebXR's axes, with z flipped from Unity's.
+Photos are taken whatever the link is doing and sent behind, with three tries each. A wire
+pyramid is left where each photo was taken, pointing the way the head looked. The readout
+stays in front of the eyes while a scan is made and prepared, and rides on the left
+controller otherwise.
+
+The first scans made with it, outdoors on a Quest 3: 60 photos in 31 seconds, then 106 in
+63. The second, trained for 7000 steps, reaches 17.2 dB over its 14 held-out views.
+
+The time between a head pose being noted and the moment it is for was measured on that
+scan with `scripts/calibrate_scan.py`, which rebuilds it with each candidate offset and
+trains each for 5000 steps:
+
+| Offset | -20 ms | 0 | 15 | 30 | 45 | 60 | 80 |
+|---|---|---|---|---|---|---|---|
+| Held-out PSNR, dB | 14.67 | 15.38 | 15.95 | 16.05 | 15.68 | 15.08 | 14.06 |
+
+A parabola through these peaks near 26 ms and is within 0.2 dB of its top from 12 to
+42 ms; the app uses 27. Training each candidate for only 2000 steps gives the same shape
+but a flat top from 0 to 45 ms: a blurry model cannot tell good poses from fair ones. The
+head was turning at 34 degrees a second at the median photo of that scan, mostly one way;
+an offset shows only where the turning changes, so a scan made looking back and forth
+would pin it down more tightly. One thing is still borrowed: the lens positions are those
+of another Quest 3, and this one reports its own a millimetre and a twentieth of a degree
+away.
+
+**How PSNR is measured changed with this.** Every eighth moment of a scan is held out,
+and the two photos the two cameras take at one moment are now held out together. Before,
+a held-out photo had its twin from the other camera, 6 cm away, in the training set, and
+the figure shown while training came from two held-out views only (it still does: that
+one is for watching). The figure to rely on is `final` in `/api/status`, over every
+held-out view once a run ends. On the scan above the old way gave 20.8 dB and this gives
+17.2. The figures under "Measured" are from before the change and flatter the web
+viewer's scans in the same way.
+
+Passthrough comes from Unity's OpenXR Meta package: an AR Camera Manager on the camera, a
+camera background with zero alpha, and the OpenXR features "Meta Quest: Camera
+(Passthrough)", "Meta Quest: Session" and "Composition Layers Support". Without the last
+one the app runs and the room stays black: the passthrough layer is never submitted.
+
+On a Quest 3 (72 Hz, each eye 1176x1232, which is 0.7 of full size as in the web viewer),
+following a 5000-step run of a synthetic scan on the cloud instance from its first frame:
+
+| | |
+|---|---|
+| Frame rate through the whole run | 72 of 72 in every one of 44 seconds; no frame over 14 ms |
+| GPU time a frame | 1.7 ms with 24,500 Gaussians in view; 10.9 ms with 131,000 (of 300,000 held) |
+| A new frame's bytes copied in and sent to the GPU | 0.9 ms at 300,000 Gaussians |
+| From starting a sort to its order being on the GPU | two frames (28 ms) |
+
+Build and install it from the command line, with the headset on a cable:
+
+```bash
+cp app/Assets/Resources/darkroom.example.json app/Assets/Resources/darkroom.json   # then fill it in
+UNITY=/Applications/Unity/Hub/Editor/6000.6.9f1/Unity.app/Contents/MacOS/Unity
+$UNITY -batchmode -projectPath app -buildTarget Android -quit -executeMethod Darkroom.EditorTools.ProjectSetup.Configure
+$UNITY -batchmode -projectPath app -buildTarget Android -executeMethod Darkroom.EditorTools.ProjectSetup.BuildAndroid
+adb install -r app/Build/darkroom.apk
+```
+
+The first sets the project up for a Quest (OpenXR, Vulkan, the scene) and is needed once;
+the second writes the APK, in about three minutes the first time and twenty seconds after.
+The app logs its numbers once a second: `adb logcat -s Unity | grep darkroom`.
 
 `python3 scripts/app_check.py` runs it from the command line against a server: it trains
 a synthetic scan, follows the stream and compares pictures of the result with ray-traced

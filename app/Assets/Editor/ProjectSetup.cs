@@ -1,0 +1,211 @@
+using UnityEditor;
+using UnityEditor.Build;
+using UnityEditor.Build.Reporting;
+using UnityEditor.SceneManagement;
+using UnityEditor.XR.Management;
+using UnityEditor.XR.Management.Metadata;
+using UnityEditor.XR.OpenXR.Features;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.XR;
+using UnityEngine.Rendering;
+using UnityEngine.XR.ARFoundation;
+using UnityEngine.XR.Management;
+using UnityEngine.XR.OpenXR;
+
+namespace Darkroom.EditorTools
+{
+    /// <summary>
+    /// Sets the project up for a Quest and builds the app, from the command line, so that
+    /// none of it depends on clicking through the editor:
+    ///
+    ///   Unity -batchmode -projectPath app -buildTarget Android -quit \
+    ///         -executeMethod Darkroom.EditorTools.ProjectSetup.Configure
+    ///   Unity -batchmode -projectPath app -buildTarget Android \
+    ///         -executeMethod Darkroom.EditorTools.ProjectSetup.BuildAndroid
+    ///
+    /// The second writes app/Build/darkroom.apk.
+    /// </summary>
+    public static class ProjectSetup
+    {
+        const string ScenePath = "Assets/Darkroom/Darkroom.unity";
+        const string ApkPath = "Build/darkroom.apk";
+
+        public static void Configure()
+        {
+            PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.darkroom.app");
+            PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
+            PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+            PlayerSettings.Android.minSdkVersion = (AndroidSdkVersions)32;
+            PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
+            PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.Vulkan });
+            PlayerSettings.Android.forceInternetPermission = true;
+            // Gaussians are trained and blended as sRGB values, which is what Gamma keeps.
+            PlayerSettings.colorSpace = ColorSpace.Gamma;
+            PlayerSettings.enableFrameTimingStats = true;
+
+            // OpenXR as the headset runtime, with Meta's Quest support.
+            if (!EditorBuildSettings.TryGetConfigObject(XRGeneralSettings.k_SettingsKey,
+                    out XRGeneralSettingsPerBuildTarget perTarget) || perTarget == null)
+            {
+                perTarget = ScriptableObject.CreateInstance<XRGeneralSettingsPerBuildTarget>();
+                AssetDatabase.CreateFolder("Assets", "XR");
+                AssetDatabase.CreateAsset(perTarget, "Assets/XR/XRGeneralSettingsPerBuildTarget.asset");
+                EditorBuildSettings.AddConfigObject(XRGeneralSettings.k_SettingsKey, perTarget, true);
+            }
+            if (!perTarget.HasSettingsForBuildTarget(BuildTargetGroup.Android))
+            {
+                perTarget.CreateDefaultSettingsForBuildTarget(BuildTargetGroup.Android);
+            }
+            if (!perTarget.HasManagerSettingsForBuildTarget(BuildTargetGroup.Android))
+            {
+                perTarget.CreateDefaultManagerSettingsForBuildTarget(BuildTargetGroup.Android);
+            }
+            var manager = perTarget.ManagerSettingsForBuildTarget(BuildTargetGroup.Android);
+            if (!XRPackageMetadataStore.AssignLoader(manager, typeof(OpenXRLoader).FullName,
+                    BuildTargetGroup.Android))
+            {
+                Debug.LogError("[setup] could not make OpenXR the loader for Android");
+            }
+            EditorUtility.SetDirty(perTarget);
+
+            var openXr = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
+            FeatureHelpers.RefreshFeatures(BuildTargetGroup.Android);
+            foreach (var feature in openXr.GetFeatures())
+            {
+                string type = feature.GetType().Name;
+                // Quest support, the Touch controllers, and passthrough: the AR session and
+                // camera, and composition layers, which is how the passthrough layer is shown.
+                if (type == "MetaQuestFeature" || type == "OculusTouchControllerProfile"
+                    || type == "MetaQuestTouchPlusControllerProfile"
+                    || type == "ARSessionFeature" || type == "ARCameraFeature"
+                    || type == "OpenXRCompositionLayersFeature")
+                {
+                    feature.enabled = true;
+                    EditorUtility.SetDirty(feature);
+                    Debug.Log($"[setup] OpenXR feature on: {type}");
+                }
+            }
+            // Pictures from the passthrough cameras, for scanning.
+            var cameraFeature = openXr.GetFeature<UnityEngine.XR.OpenXR.Features.Meta.ARCameraFeature>();
+            cameraFeature.cameraImageSupportEnabled = true;
+            EditorUtility.SetDirty(cameraFeature);
+            openXr.renderMode = OpenXRSettings.RenderMode.SinglePassInstanced;
+            EditorUtility.SetDirty(openXr);
+
+            BuildScene();
+            AssetDatabase.SaveAssets();
+            Debug.Log("[setup] done");
+        }
+
+        /// <summary>The one scene: a head that follows the headset, the viewer, a readout.</summary>
+        static void BuildScene()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var rig = new GameObject("Rig");
+            rig.AddComponent<Headset>();
+            var head = new GameObject("Head") { tag = "MainCamera" };
+            head.transform.SetParent(rig.transform, false);
+            head.transform.localPosition = new Vector3(0f, 1.6f, 0f); // until tracking starts
+            var camera = head.AddComponent<Camera>();
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = new Color(0f, 0f, 0f, 0f);
+            camera.nearClipPlane = 0.05f;
+            camera.farClipPlane = 100f;
+            var driver = head.AddComponent<TrackedPoseDriver>();
+            driver.positionInput = new InputActionProperty(new InputAction("head position",
+                binding: "<XRHMD>/centerEyePosition", expectedControlType: "Vector3"));
+            driver.rotationInput = new InputActionProperty(new InputAction("head rotation",
+                binding: "<XRHMD>/centerEyeRotation", expectedControlType: "Quaternion"));
+
+            // The left controller, to carry the readout.
+            var hand = new GameObject("Left Hand");
+            hand.transform.SetParent(rig.transform, false);
+            var handDriver = hand.AddComponent<TrackedPoseDriver>();
+            handDriver.positionInput = new InputActionProperty(new InputAction("left position",
+                binding: "<XRController>{LeftHand}/devicePosition", expectedControlType: "Vector3"));
+            handDriver.rotationInput = new InputActionProperty(new InputAction("left rotation",
+                binding: "<XRController>{LeftHand}/deviceRotation", expectedControlType: "Quaternion"));
+
+            // Passthrough: the real room shows wherever the picture is transparent.
+            new GameObject("AR Session").AddComponent<ARSession>();
+            var cameraManager = head.AddComponent<ARCameraManager>();
+
+            var viewer = new GameObject("Darkroom").AddComponent<DarkroomViewer>();
+            var viewerFields = new SerializedObject(viewer);
+            viewerFields.FindProperty("splatShader").objectReferenceValue =
+                AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Splats.shader");
+            viewerFields.ApplyModifiedPropertiesWithoutUndo();
+
+            var board = new GameObject("Hud");
+            board.transform.SetParent(head.transform, false);
+            board.transform.localPosition = new Vector3(0f, -0.22f, 1.0f);
+            var text = board.AddComponent<TextMesh>();
+            text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            text.fontSize = 64;
+            text.characterSize = 0.011f;
+            text.anchor = TextAnchor.MiddleCenter;
+            text.alignment = TextAlignment.Center;
+            text.color = new Color(0.49f, 0.95f, 0.78f);
+            text.text = "Darkroom";
+            board.GetComponent<MeshRenderer>().sharedMaterial = text.font.material;
+            var hud = board.AddComponent<Hud>();
+            var hudFields = new SerializedObject(hud);
+            hudFields.FindProperty("text").objectReferenceValue = text;
+            hudFields.FindProperty("viewer").objectReferenceValue = viewer;
+            hudFields.ApplyModifiedPropertiesWithoutUndo();
+
+            // A black sheet in front of the eyes, to hide the real room behind the scene.
+            var sheet = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            sheet.name = "Backdrop";
+            UnityEngine.Object.DestroyImmediate(sheet.GetComponent<Collider>());
+            sheet.transform.SetParent(head.transform, false);
+            sheet.transform.localPosition = new Vector3(0f, 0f, 1f);
+            sheet.transform.localScale = new Vector3(40f, 40f, 1f);
+            var black = new Material(AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Backdrop.shader"));
+            AssetDatabase.CreateAsset(black, "Assets/Darkroom/Backdrop.mat");
+            var sheetRenderer = sheet.GetComponent<MeshRenderer>();
+            sheetRenderer.sharedMaterial = black;
+            sheetRenderer.shadowCastingMode = ShadowCastingMode.Off;
+            sheetRenderer.receiveShadows = false;
+            sheetRenderer.enabled = false;
+
+            var controls = viewer.gameObject.AddComponent<Controls>();
+            var controlFields = new SerializedObject(controls);
+            controlFields.FindProperty("viewer").objectReferenceValue = viewer;
+            controlFields.FindProperty("backdrop").objectReferenceValue = sheetRenderer;
+            controlFields.ApplyModifiedPropertiesWithoutUndo();
+            var scanner = viewer.gameObject.AddComponent<Scanner>();
+            var scannerFields = new SerializedObject(scanner);
+            scannerFields.FindProperty("viewer").objectReferenceValue = viewer;
+            scannerFields.FindProperty("cameraManager").objectReferenceValue = cameraManager;
+            var markerMaterial = new Material(AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Marker.shader"));
+            AssetDatabase.CreateAsset(markerMaterial, "Assets/Darkroom/Marker.mat");
+            scannerFields.FindProperty("markerMaterial").objectReferenceValue = markerMaterial;
+            scannerFields.ApplyModifiedPropertiesWithoutUndo();
+            hudFields.FindProperty("controls").objectReferenceValue = controls;
+            hudFields.FindProperty("scanner").objectReferenceValue = scanner;
+            hudFields.FindProperty("head").objectReferenceValue = head.transform;
+            hudFields.FindProperty("hand").objectReferenceValue = hand.transform;
+            hudFields.ApplyModifiedPropertiesWithoutUndo();
+
+            EditorSceneManager.SaveScene(scene, ScenePath);
+            EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
+        }
+
+        public static void BuildAndroid()
+        {
+            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            {
+                scenes = new[] { ScenePath },
+                locationPathName = ApkPath,
+                target = BuildTarget.Android,
+                options = BuildOptions.None,
+            });
+            var summary = report.summary;
+            Debug.Log($"[build] {summary.result}: {summary.totalSize / 1e6:F1} MB, "
+                + $"{summary.totalErrors} errors, {summary.totalTime.TotalSeconds:F0} s");
+            EditorApplication.Exit(summary.result == BuildResult.Succeeded ? 0 : 1);
+        }
+    }
+}

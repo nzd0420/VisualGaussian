@@ -16,6 +16,9 @@ namespace Darkroom
         static readonly Regex ToWorldPattern = new Regex(
             "\"to_world\"\\s*:\\s*\\[\\s*\\[(.*?)\\]\\s*\\]", RegexOptions.Singleline);
         static readonly Regex Number = new Regex(@"-?\d+(\.\d+)?([eE][-+]?\d+)?");
+        static readonly Regex CentrePattern = new Regex("\"center\"\\s*:\\s*\\[(.*?)\\]");
+        static readonly Regex RadiusPattern = new Regex(
+            "\"radius\"\\s*:\\s*(-?\\d+(\\.\\d+)?([eE][-+]?\\d+)?)");
 
         public static ServerStatus Parse(string json)
         {
@@ -43,6 +46,23 @@ namespace Darkroom
             }
             toWorld = Matrix4x4.Scale(new Vector3(1f, -1f, 1f)) * toWorld;
             return true;
+        }
+
+        /// <summary>The scene's middle and size, in its own coordinates, if the status has
+        /// them. Left alone otherwise.</summary>
+        public static void TryBounds(string json, ref Vector3 centre, ref float radius)
+        {
+            var found = CentrePattern.Match(json);
+            var numbers = found.Success ? Number.Matches(found.Groups[1].Value) : null;
+            if (numbers != null && numbers.Count == 3)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    centre[i] = float.Parse(numbers[i].Value, CultureInfo.InvariantCulture);
+                }
+            }
+            var size = RadiusPattern.Match(json);
+            if (size.Success) radius = float.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture);
         }
     }
 }

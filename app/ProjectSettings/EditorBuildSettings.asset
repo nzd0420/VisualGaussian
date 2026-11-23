@@ -4,5 +4,10 @@
 EditorBuildSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 2
-  m_Scenes: []
-  m_configObjects: {}
+  m_Scenes:
+  - enabled: 1
+    path: Assets/Darkroom/Darkroom.unity
+    guid: 1fcf7291115e04bb0a5959d9280dc154
+  m_configObjects:
+    com.unity.xr.management.loader_settings: {fileID: 11400000, guid: b0ed3a051fa104554aa087ef45ef77d7, type: 2}
+    com.unity.xr.openxr.settings4: {fileID: 11400000, guid: 6e969aaa48ffa44cf81ec41283a0da34, type: 2}

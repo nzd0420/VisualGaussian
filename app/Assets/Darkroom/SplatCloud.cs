@@ -45,8 +45,15 @@ namespace Darkroom
         /// <summary>Gaussians in the order now on the GPU: what a draw call draws.</summary>
         public int Drawn { get; private set; }
 
-        /// <summary>How long the last finished sort took, in milliseconds.</summary>
+        /// <summary>From starting the last finished sort to its order reaching the GPU, in
+        /// milliseconds. It is picked up once a frame, so this comes in whole frames.</summary>
         public float SortMs { get; private set; }
+
+        /// <summary>How long the last frame took to copy in and send to the GPU.</summary>
+        public float UploadMs { get; private set; }
+
+        /// <summary>A sort is running. Taking a frame now would have to wait for it.</summary>
+        public bool Sorting => sorting && !sortHandle.IsCompleted;
 
         /// <summary>From the scene's own coordinates to Unity's world. May mirror.</summary>
         public Matrix4x4 ToWorld = Matrix4x4.identity;
@@ -90,11 +97,20 @@ namespace Darkroom
         public void SetFrame(byte[] rows, int count, bool restart)
         {
             FinishSort(apply: !restart);
+            long began = System.Diagnostics.Stopwatch.GetTimestamp();
             if (count > capacity) Allocate(Mathf.NextPowerOfTwo(count));
             NativeArray<byte>.Copy(rows, packed.Reinterpret<byte>(4), count * BytesPerSplat);
             splatBuffer.SetData(packed, 0, 0, count * 4);
             if (restart || count < Count) Drawn = 0;
             Count = count;
+            UploadMs = (System.Diagnostics.Stopwatch.GetTimestamp() - began) * 1000f
+                / System.Diagnostics.Stopwatch.Frequency;
+        }
+
+        /// <summary>Put a finished sort on the GPU. Never waits.</summary>
+        public void Apply()
+        {
+            if (sorting && sortHandle.IsCompleted) FinishSort(apply: true);
         }
 
         /// <summary>Forget the scene: nothing is drawn until the next frame.</summary>
@@ -122,6 +138,7 @@ namespace Darkroom
                 Forward = ToWorld.transpose.MultiplyVector(forward),
                 Depths = depths, Buckets = buckets, Sorted = sorted, SortedCount = sortedCount,
             }.Schedule();
+            JobHandle.ScheduleBatchedJobs(); // start now, not when the frame's jobs are flushed
             sorting = true;
             if (wait) FinishSort(apply: true);
         }

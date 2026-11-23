@@ -25,6 +25,7 @@ __pycache__/
 # The headset app (a Unity project): what Unity regenerates, and your own server settings
 app/Library/
 app/Temp/
+app/.utmp/
 app/Logs/
 app/UserSettings/
 app/obj/
