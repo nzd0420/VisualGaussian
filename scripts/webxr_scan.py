@@ -42,8 +42,9 @@ def settings() -> dict:
     """Where the GPU machine is: scripts/local.env, overridden by the environment.
 
     GPU_HOST is its SSH alias, GPU_DIR the project folder on it (see local.env.example).
+    ACCESS_TOKEN, when set, is what every request to the viewer's server must carry.
     """
-    values = {"GPU_HOST": "", "GPU_DIR": "live-splat"}
+    values = {"GPU_HOST": "", "GPU_DIR": "live-splat", "ACCESS_TOKEN": ""}
     path = Path(__file__).with_name("local.env")
     if path.exists():
         for line in path.read_text().splitlines():

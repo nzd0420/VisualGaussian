@@ -212,6 +212,31 @@ the same network can open the page too, including the photos of a scan.
 `python scripts/run_local.py --usb` serves plain `http://localhost:8090` instead, for
 `adb reverse tcp:8090 tcp:8090` over a cable.
 
+### On a cloud GPU instance, open to the internet
+
+The same two servers, on a rented GPU instance whose provider publishes one of its ports
+as an HTTPS address (on AutoDL: port 6006, under "custom service"):
+
+```bash
+python scripts/run_local.py --public      # plain HTTP on port 6006, for the gateway
+```
+
+From your own computer, with the instance's SSH address in `scripts/local.env`
+(`CLOUD_HOST`, `CLOUD_PORT`), one script copies the project there, builds the Python
+environment on the first run (`scripts/setup_cloud.sh`: it reuses the image's PyTorch and
+compiles gsplat) and starts that command:
+
+```bash
+scripts/deploy_cloud.sh
+```
+
+The training server stays on `127.0.0.1`; only the viewer's server is reachable, and every
+request to it must carry an access token. The first run makes one and writes it to
+`scripts/local.env` as `ACCESS_TOKEN`. A browser is asked for it once and keeps it in a
+cookie; an app sends `Authorization: Bearer <token>`. It is one token for one user: there
+is still a single training run at a time, and whoever has the token sees every scan.
+This mode has been tested on a laptop only, not yet behind a provider's gateway.
+
 ### Other ways to get a scene
 
 Any undistorted COLMAP workspace (`images/` and `sparse/`) can be trained and watched:
@@ -256,6 +281,9 @@ scripts/                what runs on the computer in between
   quest_cameras.json    lens calibration of our Quest 3
   deploy.sh, tunnel.sh  start the server on the GPU machine; forward its port
   run_local.py          run the training server and the viewer together, on one computer
+  deploy_cloud.sh       copy the project to a cloud GPU instance and start it there, public
+  setup_cloud.sh        (run on that instance) build its Python environment
+  synthetic_scan.py     send a ray-traced scan to a running server: a check with no headset
   config.sh             shared settings, read from local.env (see local.env.example)
   calibrate_scan.py     measures the camera-to-pose time offset on a recorded scan
   pull_capture.sh       copy an OpenQuestCapture recording off the headset
@@ -292,6 +320,9 @@ Training server:
 | `POST /mirror/frame` | One JPEG of the headset's view; answers whether anyone is watching |
 | `GET /mirror/stream`, `GET /mirror/status` | The headset's view as MJPEG; the frame count (asking it counts as watching) |
 | `GET /mirror/lens?w=&h=` | Where the left passthrough camera is on the head, and its field of view |
+| `POST /login` | With an access token set: the login page's form (`token=`); sets the cookie |
+
+With `ACCESS_TOKEN` set, every other route answers 401 to a request without the token.
 
 A stream, and a recording file, is a sequence of messages: the bytes `LSPL`, a
 little-endian u32 header length, a JSON header, then `bytes` of payload. A payload holds

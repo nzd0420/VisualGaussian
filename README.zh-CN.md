@@ -146,6 +146,22 @@ python scripts/run_local.py      # 打印 https://<这台电脑的地址>:8090
 
 启动两个服务。页面以 HTTPS 在局域网里提供,证书是自签名的,第一次运行时生成,存在 `certs/`。头显连同一个 Wi-Fi,在 Quest 浏览器里打开打印出来的地址,第一次点过证书警告(高级 → 继续前往),之后就是安全页面:WebXR 和透视相机都能用,不需要数据线。Windows 会询问是否允许 Python 接受连接,请允许。同一网络里的其他人也能打开这个页面,包括扫描的照片。`python scripts/run_local.py --usb` 则只提供 `http://localhost:8090`,用于数据线加 `adb reverse tcp:8090 tcp:8090`。
 
+### 放在云 GPU 实例上,对公网开放
+
+还是这两个服务,跑在租来的 GPU 实例上,由服务商把实例的一个端口发布成 HTTPS 地址(AutoDL 是 6006 端口,在"自定义服务"里):
+
+```bash
+python scripts/run_local.py --public      # 在 6006 端口提供普通 HTTP,交给网关
+```
+
+在自己的电脑上,把实例的 SSH 地址写进 `scripts/local.env`(`CLOUD_HOST`、`CLOUD_PORT`)后,一个脚本就能把项目拷过去、首次运行时建好 Python 环境(`scripts/setup_cloud.sh`:沿用镜像自带的 PyTorch,并编译 gsplat),再启动上面那条命令:
+
+```bash
+scripts/deploy_cloud.sh
+```
+
+训练服务器仍只监听 `127.0.0.1`,对外只有观看端的服务器,而且每个请求都必须带访问令牌。第一次运行时会生成一个,写进 `scripts/local.env` 的 `ACCESS_TOKEN`。浏览器只问一次,之后存在 Cookie 里;app 则发送 `Authorization: Bearer <令牌>`。这是单用户的一个令牌:同一时间仍然只有一次训练,拿到令牌的人能看到所有扫描。这个模式目前只在笔记本上测过,还没有在服务商的网关后面跑过。
+
 ### 获取场景的其他方式
 
 任何去畸变后的 COLMAP 工作区(包含 `images/` 和 `sparse/`)都可以训练和观看:放进 GPU 机器上的 `scenes` 文件夹,或者写在 `EXTRA_SCENES` 里。不是在当前会话里扫描的场景以桌面全息显示,或者按房间尺度显示后手动对齐。
@@ -181,6 +197,9 @@ scripts/                运行在中间那台电脑上的部分
   quest_cameras.json    我们那台 Quest 3 的镜头标定
   deploy.sh, tunnel.sh  在 GPU 机器上启动服务;转发它的端口
   run_local.py          在同一台电脑上同时启动训练服务器和观看端
+  deploy_cloud.sh       把项目拷到云 GPU 实例并在那里以公网模式启动
+  setup_cloud.sh        (在实例上运行)建立它的 Python 环境
+  synthetic_scan.py     向运行中的服务器发送一次光线追踪合成的扫描:不用头显的自检
   config.sh             共用设置,从 local.env 读取(见 local.env.example)
   calibrate_scan.py     在一次录下的扫描上测量相机与位姿的时间差
   pull_capture.sh       把 OpenQuestCapture 的录制从头显拷出
@@ -217,6 +236,9 @@ demo/                   演示视频是怎么做的:分镜、离线渲染、剪�
 | `POST /mirror/frame` | 头显画面的一帧 JPEG;回复是否有人在看 |
 | `GET /mirror/stream`, `GET /mirror/status` | 头显画面的 MJPEG 流;帧计数(请求它即算作在看) |
 | `GET /mirror/lens?w=&h=` | 左侧透视相机在头上的位置和视场角 |
+| `POST /login` | 设了访问令牌时:登录页的表单(`token=`),写入 Cookie |
+
+设了 `ACCESS_TOKEN` 后,其余所有路由对不带令牌的请求一律回 401。
 
 帧流和录像文件都是一串消息:四个字节 `LSPL`,小端 u32 的头部长度,JSON 头部,然后是 `bytes` 字节的数据。数据解压后是 16 列、每列 `gaussians` 个字节;把它们逐字节加到上一帧对应的行上(模 256),就得到新的一帧。`"pace": true` 会让训练等待观看端,保证每 20 步都实时显示,代价是训练时间大约变成三倍。
 

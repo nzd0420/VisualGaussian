@@ -16,19 +16,31 @@ Without a cable, serve it on the local network over HTTPS with a self-signed cer
     python3 scripts/dev_proxy.py --host 0.0.0.0 --https
 
 and open https://<this computer's address>:8090 in the Quest browser, past its warning.
+
+On a machine the internet can reach through a gateway that adds HTTPS (a cloud GPU
+instance's public port):
+
+    python3 scripts/dev_proxy.py --public --port 6006
+
+Then every request must carry the access token (ACCESS_TOKEN in scripts/local.env, made
+on the first run): an app sends `Authorization: Bearer <token>`, a browser is asked for
+it once and keeps it in a cookie.
 """
 import argparse
 import datetime
+import hmac
 import http.client
 import ipaddress
 import json
 import os
 import mimetypes
+import secrets
 import socket
 import ssl
 import sys
 import threading
 import time
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -262,12 +274,80 @@ class Mirror:
                 yield frame
 
 
-def make_handler(upstream_host, upstream_port, fetcher, scans, mirror):
+COOKIE = "darkroom_token"
+MAX_BODY = 64 << 20  # bytes; a long scan's pose history is a few megabytes
+LOGIN_PAGE = """<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Darkroom</title>
+<style>body{font:18px system-ui,sans-serif;background:#0a0c11;color:#eef1f6;display:grid;
+place-items:center;min-height:100vh;margin:0}form{display:grid;gap:12px;width:min(90vw,360px)}
+input,button{font:inherit;padding:12px;border-radius:8px;border:1px solid #2a3040;
+background:#1b1f29;color:inherit}button{background:#7cf3c6;color:#0a0c11;border:0}</style>
+<form method="post" action="/login"><label for="token">Access token</label>
+<input id="token" name="token" type="password" autocomplete="current-password" autofocus>
+<button>Open</button>__NOTE__</form>"""
+
+
+def new_token() -> str:
+    """Make an access token and keep it in scripts/local.env, where settings() reads it."""
+    token = secrets.token_urlsafe(24)
+    path = Path(__file__).with_name("local.env")
+    text = path.read_text() if path.exists() else ""
+    if text and not text.endswith("\n"):
+        text += "\n"
+    path.write_text(text + "\n# What every request to a public server must carry.\n"
+                    f"ACCESS_TOKEN={token}\n")
+    path.chmod(0o600)
+    return token
+
+
+def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token=""):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, *args):
             pass
+
+        def _matches(self, offered: str) -> bool:
+            return hmac.compare_digest(offered.encode(), token.encode())
+
+        def _allowed(self) -> bool:
+            """With an access token set, has this request shown it? An app sends it in an
+            Authorization header; a browser in the cookie that /login gave it."""
+            if not token:
+                return True
+            header = self.headers.get("Authorization", "")
+            if header.startswith("Bearer "):
+                return self._matches(header[7:].strip())
+            try:
+                cookie = SimpleCookie(self.headers.get("Cookie", ""))
+            except CookieError:
+                return False
+            return COOKIE in cookie and self._matches(cookie[COOKIE].value)
+
+        def _refuse(self, note="", page=False):
+            """401: the login page for someone opening a page, a short message otherwise.
+            The connection is closed, so an unread request body is not mistaken for the
+            next request."""
+            self.close_connection = True
+            extra = {"WWW-Authenticate": "Bearer", "Connection": "close"}
+            if page or "text/html" in self.headers.get("Accept", ""):
+                page = LOGIN_PAGE.replace("__NOTE__", f"<small>{note}</small>" if note else "")
+                return self._reply(401, page.encode(), "text/html; charset=utf-8", extra)
+            self._reply(401, b"access token required", extra=extra)
+
+        def _login(self):
+            """The login page's form: the right token is kept by the browser as a cookie."""
+            length = int(self.headers.get("Content-Length") or 0)
+            form = parse_qs(self.rfile.read(length).decode("utf-8", "replace")) if length else {}
+            if not token or not self._matches(form.get("token", [""])[0].strip()):
+                time.sleep(0.5)
+                return self._refuse("That is not the token.", page=True)
+            # Over plain HTTP only this computer itself is served, and it needs no Secure.
+            local = self.headers.get("Host", "").split(":")[0] in ("localhost", "127.0.0.1")
+            cookie = (f"{COOKIE}={token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"
+                      + ("" if local else "; Secure"))
+            self._reply(303, extra={"Location": "/", "Set-Cookie": cookie})
 
         def _reply(self, code, body=b"", content_type="text/plain", extra=None):
             self.send_response(code)
@@ -350,6 +430,8 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror):
                 pass
 
         def do_GET(self):
+            if not self._allowed():
+                return self._refuse()
             if self.path.startswith("/mirror/stream"):
                 return self._mirror_stream()
             if self.path.startswith("/mirror/status"):
@@ -451,6 +533,13 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror):
             self._reply(200, b"ok")
 
         def do_POST(self):
+            if int(self.headers.get("Content-Length") or 0) > MAX_BODY:
+                self.close_connection = True
+                return self._reply(413, b"too large", extra={"Connection": "close"})
+            if self.path.split("?", 1)[0] == "/login":
+                return self._login()
+            if not self._allowed():
+                return self._refuse()
             if self.path.startswith("/mirror/frame"):
                 length = int(self.headers.get("Content-Length") or 0)
                 if length:
@@ -475,6 +564,9 @@ def main():
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8090)))
     parser.add_argument("--https", action="store_true",
                         help="serve HTTPS with a self-signed certificate (for a headset on Wi-Fi)")
+    parser.add_argument("--public", action="store_true",
+                        help="serve the internet from behind a gateway that adds HTTPS: "
+                             "listens on every address and requires the access token")
     parser.add_argument("--upstream", default="127.0.0.1:8765")
     gpu = settings()
     parser.add_argument("--ssh-host", default=gpu["GPU_HOST"],
@@ -483,11 +575,20 @@ def main():
     parser.add_argument("--remote-dir", default=gpu["GPU_DIR"],
                         help="the project folder on the GPU machine (default: GPU_DIR)")
     args = parser.parse_args()
+    token = gpu["ACCESS_TOKEN"]
+    if args.public:
+        args.host = "0.0.0.0"
+        if not token:
+            token = new_token()
+            print("Made an access token: ACCESS_TOKEN in scripts/local.env", flush=True)
     upstream_host, upstream_port = args.upstream.rsplit(":", 1)
     fetcher = Fetcher(upstream_host, int(upstream_port))
     fetcher.start()
     scans = Scans(upstream_host, int(upstream_port), args.ssh_host, args.remote_dir)
-    handler = make_handler(upstream_host, int(upstream_port), fetcher, scans, Mirror())
+    handler = make_handler(upstream_host, int(upstream_port), fetcher, scans, Mirror(), token)
+    if token:
+        print("Requests must carry the access token (ACCESS_TOKEN in scripts/local.env)",
+              flush=True)
     addresses = local_addresses() if args.host == "0.0.0.0" else []
     if args.https:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
