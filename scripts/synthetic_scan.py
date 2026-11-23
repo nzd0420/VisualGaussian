@@ -109,12 +109,22 @@ def main():
     parser.add_argument("--photos", type=int, default=40, help="photos per camera")
     parser.add_argument("--size", type=int, default=1024, help="photo width and height")
     parser.add_argument("--steps", type=int, default=3000, help="training steps")
+    parser.add_argument("--own-intrinsics", action="store_true",
+                        help="send 1280x960 photos from a lens of its own, with their intrinsics, "
+                             "as the headset app does")
     parser.add_argument("--watch", type=float, default=60.0,
                         help="seconds to follow the frame stream (0: until training ends)")
     args = parser.parse_args()
     client = Client(args.base, settings()["ACCESS_TOKEN"])
     calibration = json.loads(Path(__file__).with_name("quest_cameras.json").read_text())
     lenses = {side: Lens(calibration[side], args.size, args.size) for side in ("left", "right")}
+    sizes, given = f"&w={args.size}&h={args.size}", {side: "" for side in lenses}
+    if args.own_intrinsics:
+        own = {"left": {"fx": 868.0, "fy": 869.5, "cx": 644.3, "cy": 477.1},
+               "right": {"fx": 866.2, "fy": 867.9, "cx": 636.8, "cy": 482.6}}
+        lenses = {side: Lens(calibration[side], 1280, 960, own[side]) for side in own}
+        sizes = "&w=1280&h=960"
+        given = {side: "".join(f"&{key}={value}" for key, value in own[side].items()) for side in own}
 
     try:
         client.json("/scan/status")
@@ -135,8 +145,8 @@ def main():
         head = history.at(t - LATENCY_MS)
         for side, lens in lenses.items():
             jpeg = photo(lens, *lens.pose(*head))
-            client.call(f"/scan/frame?id={scan_id}&side={side}&n={n}&t={t}"
-                        f"&w={args.size}&h={args.size}", jpeg).read()
+            client.call(f"/scan/frame?id={scan_id}&side={side}&n={n}&t={t}{sizes}{given[side]}",
+                        jpeg).read()
             sent += len(jpeg)
     took = time.time() - started
     print(f"{scan_id}: sent {2 * args.photos} photos, {sent / 1e6:.1f} MB in {took:.0f} s", flush=True)

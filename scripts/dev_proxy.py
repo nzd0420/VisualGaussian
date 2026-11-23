@@ -517,8 +517,11 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
             body = self.rfile.read(length) if length else b""
             try:
                 if url.path == "/scan/frame":
+                    # A sender that knows its camera's intrinsics for this picture gives them.
+                    given = {key: float(query[key]) for key in ("fx", "fy", "cx", "cy") if key in query}
                     scans.add_frame(query["id"], query["side"], int(query["n"]), float(query["t"]),
-                                    int(query["w"]), int(query["h"]), body)
+                                    int(query["w"]), int(query["h"]), body,
+                                    given if len(given) == 4 else None)
                 elif url.path == "/scan/depth":
                     scans.add_depth(query["id"], float(query["t"]), body)
                 elif url.path == "/scan/reset":

@@ -148,6 +148,26 @@ def _real_world(data_dir: str, parser):
     return to_world.tolist(), float(np.percentile(heights, 98)), False  # y points down
 
 
+def split_views(names: list) -> tuple:
+    """Which photos to train on and which to hold out: every eighth moment is held out.
+
+    The two photos a headset takes at one moment with its two cameras (left_0012.jpg and
+    right_0012.jpg) count as one moment and stay together. Held out alone, a photo would
+    have its twin from 6 cm away in the training set, and the PSNR measured on it would
+    say more about that twin than about the scene.
+    """
+    moments: dict = {}
+    for index, name in enumerate(names):
+        stem = Path(name).stem
+        side, _, number = stem.partition("_")
+        key = number if side in ("left", "right") and number else stem
+        moments.setdefault(key, []).append(index)
+    train, held = [], []
+    for k, key in enumerate(sorted(moments)):
+        (held if k % 8 == 0 else train).extend(moments[key])
+    return sorted(train), sorted(held)
+
+
 def _patch_pycolmap_for_windows():
     """The pycolmap that gsplat's parser uses reads COLMAP's 8-byte counts with struct
     format 'L', which is 8 bytes on Linux but 4 on Windows. Read them as 'Q' there."""
@@ -185,7 +205,7 @@ def load_colmap_scene(name: str, data_dir: str, examples_dir: str, max_size: int
         K[:2] *= scale
         images.append(torch.from_numpy(image).to(DEVICE))
         Ks.append(K)
-    indices = list(range(len(images)))
+    train_idx, val_idx = split_views([Path(path).name for path in parser.image_paths])
     center, radius = _bounds(parser.points)
     to_world, floor, anchored = _real_world(data_dir, parser)
     return Scene(
@@ -196,8 +216,8 @@ def load_colmap_scene(name: str, data_dir: str, examples_dir: str, max_size: int
         points=torch.from_numpy(parser.points).float(),
         points_rgb=torch.from_numpy(parser.points_rgb / 255.0).float(),
         scene_scale=float(parser.scene_scale) * 1.1,
-        train_idx=[i for i in indices if i % 8 != 0],
-        val_idx=[i for i in indices if i % 8 == 0],
+        train_idx=train_idx,
+        val_idx=val_idx,
         center=center,
         radius=radius,
         up=_scene_up(data_dir, parser),
@@ -389,6 +409,7 @@ class Session:
         self.started = time.time()
         self.finished = None
         self.scene_info = {}
+        self.final = None  # once done: the PSNR over every held-out view, and how many
         self.frame: Frame | None = None  # newest frame; viewers that fall behind skip ahead
         self.history: list[dict] = []
         self.cond = threading.Condition()
@@ -411,6 +432,7 @@ class Session:
             "steps_per_sec": self.steps_per_sec,
             "elapsed": (self.finished or time.time()) - self.started,
             "scene": self.scene_info,
+            "final": self.final,
             "recording": self.recording,
             "history": self.history[-400:],
         }
@@ -452,9 +474,12 @@ class Session:
             self.recorder.add(frame)
 
     @torch.no_grad()
-    def _psnr(self, scene: Scene, splats, viewmats) -> float:
+    def _psnr(self, scene: Scene, splats, viewmats, every: bool = False) -> float:
+        """PSNR on held-out views: two of them while training, for a quick figure to show
+        (two extra renders at a time); all of them when `every`, for one to rely on."""
         values = []
-        for i in scene.val_idx[:: max(1, len(scene.val_idx) // 2)][:2]:
+        views = scene.val_idx if every else scene.val_idx[:: max(1, len(scene.val_idx) // 2)][:2]
+        for i in views:
             pixels = scene.images[i].float() / 255.0
             height, width = pixels.shape[:2]
             render, _, _ = rasterization(
@@ -602,6 +627,8 @@ class Session:
                 if final or done % 100 == 0:  # two extra renders, so not on every frame
                     psnr = self._psnr(scene, splats, viewmats)
                 self._publish(done, splats, self.loss, psnr, live)
+        self.final = {"psnr": self._psnr(scene, splats, viewmats, every=True),
+                      "views": len(scene.val_idx), "trained_on": len(scene.train_idx)}
         self.state = "done"
 
 
@@ -637,7 +664,10 @@ class App:
         return found
 
     def _load(self, cfg: TrainConfig) -> Scene:
-        key = (cfg.scene, cfg.max_size)
+        # A workspace written again under the same name (a scan given new poses) is new.
+        written = max((f.stat().st_mtime for f in Path(self.scenes[cfg.scene]).glob("sparse/0/*.bin")),
+                      default=0.0)
+        key = (cfg.scene, cfg.max_size, written)
         if key not in self.scene_cache:
             self.scene_cache.clear()  # one scene on the GPU at a time
             torch.cuda.empty_cache()

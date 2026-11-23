@@ -107,17 +107,23 @@ def slerp(q0, q1, a: float) -> np.ndarray:
 class Lens:
     """One passthrough camera: intrinsics for a given image size, and its pose in the head."""
 
-    def __init__(self, calibration: dict, width: int, height: int):
-        # The browser's image is the centre of the calibrated sensor image, cropped to the
-        # requested aspect (a 4:3 stream from a square sensor on the Quest 3), then scaled.
-        sensor_w, sensor_h = calibration["width"], calibration["height"]
-        scale = max(width / sensor_w, height / sensor_h)
-        crop_x = (sensor_w - width / scale) / 2
-        crop_y = (sensor_h - height / scale) / 2
+    def __init__(self, calibration: dict, width: int, height: int, intrinsics: dict | None = None):
         self.width, self.height = width, height
-        self.fx, self.fy = calibration["fx"] * scale, calibration["fy"] * scale
-        self.cx = (calibration["cx"] - crop_x) * scale
-        self.cy = (calibration["cy"] - crop_y) * scale
+        if intrinsics:
+            # The headset app asks the camera itself for the intrinsics of its pictures.
+            self.fx, self.fy = intrinsics["fx"], intrinsics["fy"]
+            self.cx, self.cy = intrinsics["cx"], intrinsics["cy"]
+        else:
+            # The browser's image is the centre of the calibrated sensor image, cropped to
+            # the requested aspect (a 4:3 stream from a square sensor on the Quest 3), then
+            # scaled.
+            sensor_w, sensor_h = calibration["width"], calibration["height"]
+            scale = max(width / sensor_w, height / sensor_h)
+            crop_x = (sensor_w - width / scale) / 2
+            crop_y = (sensor_h - height / scale) / 2
+            self.fx, self.fy = calibration["fx"] * scale, calibration["fy"] * scale
+            self.cx = (calibration["cx"] - crop_x) * scale
+            self.cy = (calibration["cy"] - crop_y) * scale
         t, r = calibration["translation"], calibration["rotation"]
         # Android lens pose -> a Unity camera in the head frame (see quest_to_colmap.py).
         self.t_head = np.array([t[0], t[1], -t[2]])
@@ -129,6 +135,13 @@ class Lens:
         p_u = TO_UNITY @ p_head_three
         R_cam, p_cam = R_u @ self.R_head, p_u + R_u @ self.t_head
         return FLIP_Y @ R_cam @ FLIP_Y, FLIP_Y @ p_cam
+
+
+def sent_intrinsics(record: dict) -> dict | None:
+    """The intrinsics that came with a photo, if its sender gave any."""
+    if all(key in record for key in ("fx", "fy", "cx", "cy")):
+        return {key: record[key] for key in ("fx", "fy", "cx", "cy")}
+    return None
 
 
 class PoseHistory:
@@ -242,7 +255,8 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
         side = record["side"]
         if side not in ids:
             ids[side] = len(ids) + 1
-            lenses[ids[side]] = Lens(calibration[side], record["width"], record["height"])
+            lenses[ids[side]] = Lens(calibration[side], record["width"], record["height"],
+                                     sent_intrinsics(record))
         head = history.at(record["t"] - latency_ms, window_ms)
         if head is None:
             dropped += 1
@@ -302,7 +316,8 @@ def photo_poses(scan_dir: Path, calibration: dict, latency_ms: float, side: str 
     for record in sorted(records, key=lambda r: r["t"]):
         if record["side"] != side:
             continue
-        lens = lens or Lens(calibration[side], record["width"], record["height"])
+        lens = lens or Lens(calibration[side], record["width"], record["height"],
+                            sent_intrinsics(record))
         head = history.at(record["t"] - latency_ms, window_ms)
         if head is None:
             continue
@@ -348,7 +363,7 @@ class Scans:
         return CAPTURES / safe
 
     def add_frame(self, scan_id: str, side: str, n: int, t: float, width: int, height: int,
-                  jpeg: bytes):
+                  jpeg: bytes, intrinsics: dict | None = None):
         if side not in ("left", "right"):
             raise ValueError("bad side")
         scan_dir = self._dir(scan_id)
@@ -359,7 +374,8 @@ class Scans:
         path.write_bytes(jpeg)
         with self.lock:
             with open(scan_dir / "frames.jsonl", "a") as f:
-                f.write(json.dumps({"side": side, "n": n, "t": t, "width": width, "height": height}) + "\n")
+                f.write(json.dumps({"side": side, "n": n, "t": t, "width": width,
+                                    "height": height, **(intrinsics or {})}) + "\n")
             received = self.status.get("frames", 0) + 1 if self.status.get("id") == scan_id else 1
             self.status = {"id": scan_id, "state": "receiving", "frames": received}
 

@@ -1,30 +1,38 @@
 #!/usr/bin/env python3
-"""Find the camera-to-pose time offset (and check left/right) for scans made in the viewer.
+"""Find the camera-to-pose time offset of a scan made in a viewer, web page or headset app.
 
     python3 scripts/calibrate_scan.py scan-134759
+    python3 scripts/calibrate_scan.py scan-094815 --offsets -40,-20,0,20,40,60,80 --steps 2000
 
 A photo's timestamp and the head pose history are on slightly different clocks, and the
 camera adds its own delay. This rebuilds one recorded scan with several candidate offsets,
-with the two lens calibrations as given and swapped, trains each briefly on the GPU
-machine, and reports the held-out PSNR. The best offset goes into Scans(latency_ms=...).
-Needs scripts/tunnel.sh running.
+trains each briefly, and reports the PSNR over every held-out view. The best offset goes
+into the scan's sender: Scans(latency_ms=...) for the web viewer, LatencyMs in the app's
+Scanner.cs. An offset only shows where the head was turning: a scan made standing still
+gives the same PSNR for all of them. --swap also tries the two lens calibrations swapped.
+
+It runs in either layout. On the machine that trains (GPU_HOST not set: a cloud instance,
+or one computer) it writes each candidate into scenes/ and asks the training server on
+this machine. From a computer with a separate GPU machine it copies them over SSH, and
+needs scripts/tunnel.sh running; point CAL_API at a second server instance there, so that
+calibration does not take the training server away from whoever is using the viewer.
 """
+import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
 import urllib.request
 from pathlib import Path
 
-import os
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from webxr_scan import CAPTURES, build_workspace, settings  # noqa: E402
+from webxr_scan import CAPTURES, SCENES, build_workspace, settings  # noqa: E402
 
 HOST, REMOTE = settings()["GPU_HOST"], settings()["GPU_DIR"] + "/scenes"
-# Point this at a second server instance, so calibration runs do not take the training
-# server away from whoever is using the viewer.
-API = os.environ.get("CAL_API", "http://127.0.0.1:8766")
+LOCAL = not HOST
+API = os.environ.get("CAL_API", "http://127.0.0.1:8765" if LOCAL else "http://127.0.0.1:8766")
 
 
 def call(path, body=None):
@@ -33,41 +41,66 @@ def call(path, body=None):
     return json.load(urllib.request.urlopen(request, timeout=60))
 
 
+def train(name: str, steps: int) -> dict:
+    """Train a scene to the end; its status then, or {} if it did not get there."""
+    call("/api/start", {"scene": name, "max_steps": steps, "record": False})
+    while True:
+        time.sleep(2)
+        status = call("/api/status")
+        if status["state"] in ("done", "error", "stopped"):
+            return status if status["state"] == "done" else {}
+
+
 def main():
-    if not HOST:
-        sys.exit("No GPU machine set: put GPU_HOST in scripts/local.env")
-    scan_id = sys.argv[1]
-    offsets = [float(v) for v in sys.argv[2].split(",")] if len(sys.argv) > 2 else [-20, 10, 40, 70, 100, 130]
-    steps = int(sys.argv[3]) if len(sys.argv) > 3 else 1200
-    scan_dir = CAPTURES / scan_id
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("scan", help="a scan in captures/, by its name")
+    parser.add_argument("--offsets", default="-20,10,40,70,100,130",
+                        help="candidate offsets in milliseconds, comma-separated")
+    parser.add_argument("--steps", type=int, default=1200, help="training steps for each")
+    parser.add_argument("--swap", action="store_true", help="also try the lenses swapped")
+    args = parser.parse_args()
+    offsets = [float(value) for value in args.offsets.split(",")]
+    scan_dir = CAPTURES / args.scan
     calibration = json.loads(Path(__file__).with_name("quest_cameras.json").read_text())
     swapped = {**calibration, "left": calibration["right"], "right": calibration["left"]}
-    images = f"{REMOTE}/cal-images-{scan_id}"
-    subprocess.run(["ssh", HOST, f"mkdir -p {images}"], check=True)
-    subprocess.run(["rsync", "-az", f"{scan_dir}/frames/", f"{HOST}:{images}/"], check=True)
+    images = f"{REMOTE}/cal-images-{args.scan}"
+    if not LOCAL:
+        subprocess.run(["ssh", HOST, f"mkdir -p {images}"], check=True)
+        subprocess.run(["rsync", "-az", f"{scan_dir}/frames/", f"{HOST}:{images}/"], check=True)
     results = []
-    for label, lenses in (("as given", calibration), ("swapped", swapped)):
+    for label, lenses in (("as given", calibration), ("swapped", swapped))[: 2 if args.swap else 1]:
         for offset in offsets:
             tag = ("s" if label == "swapped" else "g") + f"{int(offset):+d}".replace("+", "p").replace("-", "m")
-            name = f"cal-{scan_id}-{tag}"
-            out = CAPTURES / "_cal" / name
-            summary = build_workspace(scan_dir, out, lenses, offset, copy_images=False)
-            remote = f"{REMOTE}/{name}"
-            subprocess.run(["ssh", HOST, f"mkdir -p {remote} && ln -sfn {images} {remote}/images"], check=True)
-            subprocess.run(["rsync", "-az", f"{out}/sparse", f"{out}/quest_capture.json", f"{HOST}:{remote}/"], check=True)
-            call("/api/start", {"scene": name, "max_steps": steps, "record": False})
-            while True:
-                time.sleep(2)
-                status = call("/api/status")
-                if status["state"] in ("done", "error", "stopped"):
-                    break
-            psnr = status["history"][-1]["psnr"] if status["state"] == "done" else float("nan")
-            results.append((label, offset, summary["frames"], psnr))
-            print(f"{label:9s} offset {offset:+5.0f} ms  frames {summary['frames']:3d}  PSNR {psnr:5.2f}", flush=True)
-    best = max(results, key=lambda r: r[3])
-    print(f"best: lenses {best[0]}, offset {best[1]:+.0f} ms, PSNR {best[3]:.2f}")
-    names = " ".join(f"{REMOTE}/cal-{scan_id}-*" for _ in [0])
-    subprocess.run(["ssh", HOST, f"rm -rf {names} {images}"], check=False)
+            name = f"cal-{args.scan}-{tag}"
+            if LOCAL:
+                out = SCENES / name
+                summary = build_workspace(scan_dir, out, lenses, offset)
+            else:
+                out = CAPTURES / "_cal" / name
+                summary = build_workspace(scan_dir, out, lenses, offset, copy_images=False)
+                remote = f"{REMOTE}/{name}"
+                subprocess.run(["ssh", HOST, f"mkdir -p {remote} && ln -sfn {images} {remote}/images"], check=True)
+                subprocess.run(["rsync", "-az", f"{out}/sparse", f"{out}/quest_capture.json", f"{HOST}:{remote}/"], check=True)
+            status = train(name, args.steps)
+            # Every held-out view when the server reports it; two of them on an older one.
+            final = status.get("final") or {}
+            psnr = final.get("psnr") or (status["history"][-1]["psnr"] if status else float("nan"))
+            results.append({"lenses": label, "offset_ms": offset, "frames": summary["frames"],
+                            "psnr": psnr, "views": final.get("views", 2), "steps": args.steps})
+            print(f"{label:9s} offset {offset:+5.0f} ms  frames {summary['frames']:3d}  "
+                  f"PSNR {psnr:5.2f} dB over {final.get('views', 2)} held-out views", flush=True)
+            if LOCAL:
+                shutil.rmtree(out, ignore_errors=True)
+    best = max(results, key=lambda r: r["psnr"])
+    print(f"best: lenses {best['lenses']}, offset {best['offset_ms']:+.0f} ms, PSNR {best['psnr']:.2f} dB")
+    record = CAPTURES / "_cal" / f"{args.scan}.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps(results, indent=1))
+    print(f"all of it in {record}")
+    if LOCAL:
+        call("/api/reset", {})  # the last candidate's scene is gone: show nothing
+    else:
+        subprocess.run(["ssh", HOST, f"rm -rf {REMOTE}/cal-{args.scan}-* {images}"], check=False)
 
 
 if __name__ == "__main__":
