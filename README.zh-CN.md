@@ -214,16 +214,27 @@ scripts/                运行在中间那台电脑上的部分
   deploy_cloud.sh       把项目拷到云 GPU 实例并在那里以公网模式启动
   setup_cloud.sh        (在实例上运行)建立它的 Python 环境
   synthetic_scan.py     向运行中的服务器发送一次光线追踪合成的扫描:不用头显的自检
+  app_check.py          在 Unity 编辑器里对着一台服务器运行头显 app 的渲染器
   config.sh             共用设置,从 local.env 读取(见 local.env.example)
   calibrate_scan.py     在一次录下的扫描上测量相机与位姿的时间差
   pull_capture.sh       把 OpenQuestCapture 的录制从头显拷出
   quest_to_colmap.py    OpenQuestCapture 录制 -> COLMAP 工作区
 docs/
   pipeline.zh-CN.md     逐环节讲解整个流程
+app/                    头显 app,一个 Unity 工程(进行中,见"头显 app"一节)
+  Assets/Darkroom/      Splats.shader、SplatCloud.cs:绘制推流来的高斯,带排序
+                        LsplStream.cs:帧流;DarkroomViewer.cs:把它们接在一起
+  Assets/Editor/        StreamCapture.cs:app_check.py 背后的命令行自检
 demo/                   演示视频是怎么做的:分镜、离线渲染、剪辑
 ```
 
 运行项目不需要 `demo/`,说明见 [demo/README.md](demo/README.md)。
+
+## 头显 app
+
+`app/` 是头显原生 app 的开端,用来取代头显上的网页。目前只有"显示场景"这一部分:它跟随同一条帧流,解码同样的 16 字节高斯,用和 Spark 相同的投影方式绘制,并由一个 Burst 任务从后往前排序。它只在 Mac 上的 Unity 编辑器里运行过,还没有上过头显:扫描、透视和双目都还没有。
+
+`python3 scripts/app_check.py` 从命令行对着一台服务器运行它:训练一次合成扫描,跟随帧流,再把渲染结果和同一房间的光线追踪图比较。在 Apple M3 上跟随云实例的一次 3000 步训练:281,553 个高斯,其中约 115,000 个在视野内,排序 4.7 毫秒;这么大的一帧在工作线程上解压并应用需要 30 毫秒;墙面与光线追踪图的一致程度为 20.3 dB(服务器对同一模型自测的留出视角 PSNR 是 21.9 dB;如果场景被镜像,这个数会是 8.6)。
 
 ## API
 

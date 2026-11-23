@@ -21,3 +21,17 @@ demo/out/
 __pycache__/
 .DS_Store
 .claude/
+
+# The headset app (a Unity project): what Unity regenerates, and your own server settings
+app/Library/
+app/Temp/
+app/Logs/
+app/UserSettings/
+app/obj/
+app/Build/
+app/.vscode/
+app/*.csproj
+app/*.sln
+app/*.slnx
+app/Assets/Resources/darkroom.json
+app/Assets/Resources/darkroom.json.meta

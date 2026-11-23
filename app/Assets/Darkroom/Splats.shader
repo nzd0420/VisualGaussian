@@ -1,0 +1,167 @@
+// Draws Gaussians straight from the 16 bytes each that the training server streams
+// (Spark's PackedSplats layout, see pack_frame in server/live_server.py): one camera-facing
+// quad per Gaussian, back to front, in the order the CPU sort gives.
+//
+// The projection follows Spark's splat vertex shader (viewer/vendor/spark.module.js), so
+// the picture matches the web viewer: 0.3 px of blur with the opacity lowered to keep the
+// same total, quads cut off at sqrt(5) standard deviations.
+Shader "Darkroom/Splats"
+{
+    SubShader
+    {
+        Tags { "Queue" = "Transparent" "RenderType" = "Transparent" "IgnoreProjector" = "True" }
+        Pass
+        {
+            ZWrite Off
+            ZTest LEqual
+            Cull Off
+            Blend One OneMinusSrcAlpha // colours are premultiplied
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 4.5
+            #pragma multi_compile_instancing
+            #include "UnityCG.cginc"
+
+            StructuredBuffer<uint> _Splats; // four words per Gaussian
+            StructuredBuffer<uint> _Order;  // Gaussian indices, far to near
+            float4x4 _SplatToWorld;         // may mirror: the covariance is carried through it
+            float _Opacity;
+
+            static const float MaxStdDev = 2.2360679;
+            static const float MinAlpha = 0.5 / 255.0;
+            static const float BlurAmount = 0.3;
+            static const float MaxPixelRadius = 512.0;
+            static const float LnScaleMin = -12.0;
+            static const float LnScaleStep = 21.0 / 254.0;
+            static const float2 Corners[6] = {
+                float2(-1, -1), float2(1, -1), float2(1, 1),
+                float2(-1, -1), float2(1, 1), float2(-1, 1)
+            };
+
+            struct appdata
+            {
+                uint vertexID : SV_VertexID;
+                uint instanceID : SV_InstanceID; // named as Unity's stereo macros expect
+            };
+
+            struct v2f
+            {
+                float4 pos : SV_POSITION;
+                float4 rgba : COLOR0;
+                float2 uv : TEXCOORD0;
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            float3x3 rotation(float4 q) // x, y, z, w
+            {
+                float x = q.x, y = q.y, z = q.z, w = q.w;
+                return float3x3(
+                    1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+                    2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+                    2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y));
+            }
+
+            // Rotation axis as octahedral u, v (8 bits each), angle as 8 bits of 0..pi.
+            float4 decodeQuaternion(uint u, uint v, uint angle)
+            {
+                float2 f = float2(u, v) / 255.0 * 2.0 - 1.0;
+                float3 axis = float3(f, 1.0 - abs(f.x) - abs(f.y));
+                float t = max(-axis.z, 0.0);
+                axis.x += axis.x >= 0.0 ? -t : t;
+                axis.y += axis.y >= 0.0 ? -t : t;
+                axis = normalize(axis);
+                float halfTheta = angle / 255.0 * 3.14159265359 * 0.5;
+                return float4(axis * sin(halfTheta), cos(halfTheta));
+            }
+
+            v2f vert(appdata v)
+            {
+                v2f o;
+                UNITY_SETUP_INSTANCE_ID(v);
+                UNITY_INITIALIZE_OUTPUT(v2f, o);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+                o.pos = float4(0, 0, 2, 1); // outside the clip volume: nothing is drawn
+
+                // With stereo instancing each Gaussian is drawn twice, once per eye.
+                #if defined(UNITY_STEREO_INSTANCING_ENABLED)
+                    uint slot = v.instanceID >> 1;
+                #else
+                    uint slot = v.instanceID;
+                #endif
+                uint at = _Order[slot] * 4;
+                uint w0 = _Splats[at], w1 = _Splats[at + 1], w2 = _Splats[at + 2], w3 = _Splats[at + 3];
+
+                float alpha = (w0 >> 24) / 255.0;
+                if (alpha < MinAlpha) return o;
+                float3 center = float3(f16tof32(w1 & 0xffff), f16tof32(w1 >> 16), f16tof32(w2 & 0xffff));
+                uint3 packedScale = uint3(w3 & 0xff, (w3 >> 8) & 0xff, (w3 >> 16) & 0xff);
+                float3 scales = exp(LnScaleMin + (float3(packedScale) - 1.0) * LnScaleStep);
+                scales *= packedScale != 0; // 0 marks a flat axis
+                float4 q = decodeQuaternion((w2 >> 16) & 0xff, w2 >> 24, w3 >> 24);
+
+                float4x4 toView = mul(UNITY_MATRIX_V, _SplatToWorld);
+                float3 viewCenter = mul(toView, float4(center, 1)).xyz;
+                if (viewCenter.z >= 0.0) return o; // behind the eye (view space looks along -z)
+                float4 clipCenter = mul(UNITY_MATRIX_P, float4(viewCenter, 1));
+                float limit = 1.4 * clipCenter.w;
+                if (abs(clipCenter.x) > limit || abs(clipCenter.y) > limit) return o;
+
+                // Covariance in view space, then on the screen in pixels.
+                float3x3 r = rotation(q);
+                float3x3 rs = float3x3(r[0] * scales, r[1] * scales, r[2] * scales);
+                float3x3 m = mul((float3x3)toView, rs);
+                float3x3 cov = mul(m, transpose(m));
+                float2 size = _ScreenParams.xy;
+                float2 focal = 0.5 * size * float2(UNITY_MATRIX_P[0][0], UNITY_MATRIX_P[1][1]);
+                float invZ = 1.0 / viewCenter.z;
+                float2 j1 = focal * invZ;
+                float2 j2 = -(j1 * viewCenter.xy) * invZ;
+                float3 row0 = float3(j1.x, 0, j2.x), row1 = float3(0, j1.y, j2.y);
+                float3 c0 = mul(cov, row0), c1 = mul(cov, row1);
+                float a = dot(row0, c0), b = dot(row0, c1), d = dot(row1, c1);
+
+                float detBefore = a * d - b * b;
+                a += BlurAmount;
+                d += BlurAmount;
+                float det = a * d - b * b;
+                alpha *= sqrt(max(0.0, detBefore / det));
+                if (alpha < MinAlpha) return o;
+
+                float mid = 0.5 * (a + d), halfDiff = 0.5 * (a - d);
+                float delta = sqrt(halfDiff * halfDiff + b * b);
+                float eigen1 = mid + delta;
+                float eigen2 = max(0.0, det / eigen1);
+                float2 axis1 = halfDiff >= 0.0 ? float2(delta + halfDiff, b) : float2(b, delta - halfDiff);
+                float length2 = dot(axis1, axis1);
+                axis1 = length2 > 0.0 ? axis1 * rsqrt(length2) : float2(1, 0);
+                float2 axis2 = float2(axis1.y, -axis1.x);
+                float radius1 = min(MaxPixelRadius, MaxStdDev * sqrt(eigen1));
+                float radius2 = min(MaxPixelRadius, MaxStdDev * sqrt(eigen2));
+
+                float2 corner = Corners[v.vertexID];
+                float2 pixels = corner.x * axis1 * radius1 + corner.y * axis2 * radius2;
+                o.pos = float4(clipCenter.xy + (2.0 / size) * pixels * clipCenter.w, clipCenter.zw);
+                o.uv = corner * MaxStdDev;
+
+                float3 rgb = float3(w0 & 0xff, (w0 >> 8) & 0xff, (w0 >> 16) & 0xff) / 255.0;
+                #if !defined(UNITY_COLORSPACE_GAMMA)
+                    rgb = GammaToLinearSpace(rgb); // trained colours are sRGB values
+                #endif
+                o.rgba = float4(rgb, alpha * _Opacity);
+                return o;
+            }
+
+            fixed4 frag(v2f i) : SV_Target
+            {
+                float z2 = dot(i.uv, i.uv);
+                if (z2 > MaxStdDev * MaxStdDev) discard;
+                float alpha = i.rgba.a * exp(-0.5 * z2);
+                if (alpha < MinAlpha) discard;
+                return float4(i.rgba.rgb * alpha, alpha);
+            }
+            ENDCG
+        }
+    }
+}

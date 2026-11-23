@@ -1,0 +1,194 @@
+using System;
+using System.IO;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Networking;
+using UnityEngine.Rendering;
+
+namespace Darkroom.EditorTools
+{
+    /// <summary>
+    /// A check of the renderer and the stream client with no headset: starts a training run
+    /// on the server, follows its frame stream as the app would, and saves pictures of the
+    /// Gaussians from a known camera. Run from the command line:
+    ///
+    ///   DARKROOM_URL=https://... DARKROOM_TOKEN=... DARKROOM_OUT=/some/folder \
+    ///   Unity -batchmode -projectPath app -executeMethod Darkroom.EditorTools.StreamCapture.Run
+    ///
+    /// DARKROOM_SCENE and DARKROOM_STEPS pick the scene and the length of the run. The
+    /// camera stands at (0, 1.6, 0) in Unity's world, which is where scripts/synthetic_scan.py
+    /// walks its circle, so the pictures can be compared with ray-traced ones.
+    /// </summary>
+    public static class StreamCapture
+    {
+        const int Size = 1024;
+        const float FieldOfView = 73f;
+
+        static LsplStream stream;
+        static SplatCloud cloud;
+        static UnityWebRequest start, statusRequest;
+        static ServerStatus status = new ServerStatus();
+        static FrameHeader last;
+        static string outFolder;
+        static int maxSteps, frames;
+        static bool placed, early;
+        static double began, statusAt, firstFrameAt, lastFrameAt;
+        static float worstDecodeMs;
+
+        static string Env(string name, string fallback = "")
+        {
+            string value = Environment.GetEnvironmentVariable(name);
+            return string.IsNullOrEmpty(value) ? fallback : value;
+        }
+
+        public static void Run()
+        {
+            string url = Env("DARKROOM_URL");
+            if (url.Length == 0) throw new InvalidOperationException("DARKROOM_URL is not set");
+            outFolder = Env("DARKROOM_OUT", Path.Combine(Application.dataPath, "..", "Logs"));
+            Directory.CreateDirectory(outFolder);
+            maxSteps = int.Parse(Env("DARKROOM_STEPS", "3000"));
+            cloud = new SplatCloud(AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Splats.shader"));
+            stream = new LsplStream(url, Env("DARKROOM_TOKEN"));
+            string scene = Env("DARKROOM_SCENE");
+            string body = "{\"max_steps\": " + maxSteps + ", \"record\": false"
+                + (scene.Length > 0 ? ", \"scene\": \"" + scene + "\"" : "") + "}";
+            start = stream.Request("/api/start", "POST", Encoding.UTF8.GetBytes(body));
+            start.downloadHandler = new DownloadHandlerBuffer();
+            start.SendWebRequest();
+            began = EditorApplication.timeSinceStartup;
+            EditorApplication.update += Tick;
+        }
+
+        static void Tick()
+        {
+            try
+            {
+                Step();
+            }
+            catch (Exception error)
+            {
+                Debug.LogException(error);
+                Finish(1);
+            }
+        }
+
+        static void Step()
+        {
+            double now = EditorApplication.timeSinceStartup;
+            if (start != null)
+            {
+                if (!start.isDone) return;
+                Debug.Log($"[capture] start: {start.responseCode} {start.downloadHandler.text}");
+                if (start.result != UnityWebRequest.Result.Success)
+                {
+                    throw new InvalidOperationException($"could not start a run: {start.error}");
+                }
+                start.Dispose();
+                start = null;
+            }
+            stream.Tick();
+            if (statusRequest != null && statusRequest.isDone)
+            {
+                if (statusRequest.result == UnityWebRequest.Result.Success)
+                {
+                    string json = statusRequest.downloadHandler.text;
+                    status = ServerStatus.Parse(json);
+                    if (ServerStatus.TryToWorld(json, out var toWorld))
+                    {
+                        cloud.ToWorld = toWorld;
+                        placed = true;
+                    }
+                }
+                statusRequest.Dispose();
+                statusRequest = null;
+            }
+            if (statusRequest == null && now >= statusAt)
+            {
+                statusAt = now + 1.0;
+                statusRequest = stream.Request("/api/status");
+                statusRequest.downloadHandler = new DownloadHandlerBuffer();
+                statusRequest.SendWebRequest();
+            }
+            if (stream.TryTake(cloud, out var header))
+            {
+                if (frames == 0) firstFrameAt = now;
+                lastFrameAt = now;
+                frames++;
+                last = header;
+                worstDecodeMs = Mathf.Max(worstDecodeMs, stream.DecodeMs);
+                if (frames % 5 == 1)
+                {
+                    Debug.Log($"[capture] frame {frames}: step {header.step}, {header.gaussians} Gaussians,"
+                        + $" decoded in {stream.DecodeMs:F1} ms");
+                }
+            }
+            if (!early && placed && last != null && last.step >= 200)
+            {
+                early = true;
+                Capture("early", 0f);
+            }
+            bool finished = placed && last != null && last.step >= maxSteps;
+            if (finished || now - began > 240.0)
+            {
+                Capture("final_front", 0f);
+                Capture("final_side", 90f);
+                File.WriteAllText(Path.Combine(outFolder, "capture.json"),
+                    "{" + $"\"finished\": {(finished ? "true" : "false")}, \"frames\": {frames},"
+                    + $" \"megabytes\": {stream.BytesReceived / 1e6:F2},"
+                    + $" \"seconds\": {lastFrameAt - firstFrameAt:F1},"
+                    + $" \"last_step\": {last?.step ?? -1}, \"gaussians\": {cloud.Count},"
+                    + $" \"drawn\": {cloud.Drawn}, \"sort_ms\": {cloud.SortMs:F2},"
+                    + $" \"worst_decode_ms\": {worstDecodeMs:F1},"
+                    + $" \"placed\": {(placed ? "true" : "false")},"
+                    + $" \"stream_error\": \"{stream.Error}\"" + "}\n");
+                Finish(finished ? 0 : 2);
+            }
+        }
+
+        /// <summary>A picture from (0, 1.6, 0), turned `yaw` degrees to the right.</summary>
+        static void Capture(string name, float yaw)
+        {
+            var position = new Vector3(0f, 1.6f, 0f);
+            var rotation = Quaternion.Euler(0f, yaw, 0f);
+            cloud.Sort(position, rotation * Vector3.forward, wait: true);
+
+            // Unity's view space looks along -z, hence the flip after the camera's inverse.
+            var view = Matrix4x4.Scale(new Vector3(1f, 1f, -1f))
+                * Matrix4x4.TRS(position, rotation, Vector3.one).inverse;
+            var projection = Matrix4x4.Perspective(FieldOfView, 1f, 0.05f, 100f);
+            var target = RenderTexture.GetTemporary(Size, Size, 24, RenderTextureFormat.ARGB32);
+            var commands = new CommandBuffer { name = "Darkroom capture" };
+            commands.SetRenderTarget(target);
+            commands.ClearRenderTarget(true, true, Color.black);
+            commands.SetViewProjectionMatrices(view, projection);
+            commands.SetGlobalVector("_ScreenParams",
+                new Vector4(Size, Size, 1f + 1f / Size, 1f + 1f / Size));
+            cloud.Draw(commands);
+            Graphics.ExecuteCommandBuffer(commands);
+            commands.Release();
+
+            var previous = RenderTexture.active;
+            RenderTexture.active = target;
+            var picture = new Texture2D(Size, Size, TextureFormat.RGB24, false);
+            picture.ReadPixels(new Rect(0, 0, Size, Size), 0, 0);
+            picture.Apply();
+            RenderTexture.active = previous;
+            RenderTexture.ReleaseTemporary(target);
+            File.WriteAllBytes(Path.Combine(outFolder, name + ".png"), picture.EncodeToPNG());
+            UnityEngine.Object.DestroyImmediate(picture);
+            Debug.Log($"[capture] {name}.png: step {last?.step}, {cloud.Drawn} of {cloud.Count} drawn,"
+                + $" sorted in {cloud.SortMs:F2} ms");
+        }
+
+        static void Finish(int code)
+        {
+            EditorApplication.update -= Tick;
+            statusRequest?.Dispose();
+            stream?.Dispose();
+            cloud?.Dispose();
+            EditorApplication.Exit(code);
+        }
+    }
+}

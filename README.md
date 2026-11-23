@@ -301,16 +301,37 @@ scripts/                what runs on the computer in between
   deploy_cloud.sh       copy the project to a cloud GPU instance and start it there, public
   setup_cloud.sh        (run on that instance) build its Python environment
   synthetic_scan.py     send a ray-traced scan to a running server: a check with no headset
+  app_check.py          run the headset app's renderer in the Unity editor against a server
   config.sh             shared settings, read from local.env (see local.env.example)
   calibrate_scan.py     measures the camera-to-pose time offset on a recorded scan
   pull_capture.sh       copy an OpenQuestCapture recording off the headset
   quest_to_colmap.py    OpenQuestCapture recording -> COLMAP workspace
 docs/
   pipeline.md           the pipeline, stage by stage
+app/                    the headset app, a Unity project (in progress; see "The headset app")
+  Assets/Darkroom/      Splats.shader, SplatCloud.cs: draw the streamed Gaussians, sorted
+                        LsplStream.cs: the frame stream; DarkroomViewer.cs: ties them together
+  Assets/Editor/        StreamCapture.cs: the command-line check behind app_check.py
 demo/                   how the demo video was made: storyboard, offline renders, the cut
 ```
 
 `demo/` is not needed to run anything; see [demo/README.md](demo/README.md).
+
+## The headset app
+
+`app/` is the start of a native app for the headset, to replace the web page there. So far
+it has the part that shows a scene: it follows the same frame stream, decodes the same
+16-byte Gaussians and draws them with the projection Spark uses, sorted back to front by
+a Burst job. It has only run in the Unity editor on a Mac, not on a headset: there is no
+scanning, no passthrough and no stereo yet.
+
+`python3 scripts/app_check.py` runs it from the command line against a server: it trains
+a synthetic scan, follows the stream and compares pictures of the result with ray-traced
+ones of the same room. On an Apple M3, following a 3000-step run on the cloud instance:
+281,553 Gaussians, 115,000 of them in view, sorted in 4.7 ms; a frame of that size is
+inflated and applied in 30 ms on a worker thread; the wall agrees with the ray-traced
+picture to 20.3 dB (the server's own held-out figure for that model is 21.9 dB; mirrored,
+it would be 8.6).
 
 ## API
 

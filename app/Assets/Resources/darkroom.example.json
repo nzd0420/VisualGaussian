@@ -1,0 +1,4 @@
+{
+  "server": "https://<the address of your server>",
+  "token": "<its ACCESS_TOKEN>"
+}
