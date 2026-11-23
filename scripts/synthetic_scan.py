@@ -159,14 +159,21 @@ def main():
     viewer = f"synthetic{int(time.time()) % 100000}"
     stream = client.call(f"/api/stream?id={viewer}", timeout=30)
     began, frames, received, arrivals, last = time.time(), 0, 0, [], None
+    ended = None  # when training was first seen to have ended
     while args.watch == 0 or time.time() - began < args.watch:
         prefix = read_exact(stream, 8)
         if prefix[:4] != b"LSPL":
             sys.exit("the stream is not in the LSPL format: something in between rewrote it")
         meta = json.loads(read_exact(stream, int.from_bytes(prefix[4:], "little")))
         if not meta.get("bytes"):
-            if client.json("/api/status")["state"] in ("done", "error", "stopped"):
-                break
+            # A heartbeat. Once training has ended, the last frame may still be on its
+            # way on a slow link: wait for it, for a while.
+            status = client.json("/api/status")
+            if status["state"] in ("done", "error", "stopped"):
+                ended = ended or time.time()
+                if status["state"] != "done" or (last and last["step"] >= status["step"]) \
+                        or time.time() - ended > 60:
+                    break
             continue
         read_exact(stream, meta["bytes"])
         frames, received, last = frames + 1, received + meta["bytes"], meta

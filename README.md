@@ -235,7 +235,24 @@ request to it must carry an access token. The first run makes one and writes it 
 `scripts/local.env` as `ACCESS_TOKEN`. A browser is asked for it once and keeps it in a
 cookie; an app sends `Authorization: Bearer <token>`. It is one token for one user: there
 is still a single training run at a time, and whoever has the token sees every scan.
-This mode has been tested on a laptop only, not yet behind a provider's gateway.
+
+`python3 scripts/synthetic_scan.py <address>` checks a running server without a headset:
+it sends a ray-traced scan through the same upload, conversion, training and frame-stream
+path, and reports what came back.
+
+Run this way on an AutoDL RTX 3080 Ti instance (west China), with the check above:
+
+| | |
+|---|---|
+| Training, 80 photos, 3000 steps, checked on the instance itself | 22 s (116 steps a second); all 151 frames delivered |
+| Through the gateway | token check, login page and the frame stream all work; frames arrive as they are made, not buffered |
+| From a computer on another continent to that instance: round trip | 210–240 ms; a new HTTPS connection takes 0.65–0.9 s |
+| Download from it | 1.2 MB/s over the gateway; 0.4 MB/s as live frames |
+| Upload to it | 12–56 kB/s (the same computer uploads at 2.9 MB/s to a nearby server) |
+
+The upload is what decides where the instance should be: a scan of 105 photos is about
+18 MB, which at those rates takes between five and twenty-five minutes. Rent the GPU on
+the same continent as the headset.
 
 ### Other ways to get a scene
 
