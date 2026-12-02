@@ -127,6 +127,15 @@ namespace Darkroom.EditorTools
             handDriver.rotationInput = new InputActionProperty(new InputAction("left rotation",
                 binding: "<XRController>{LeftHand}/deviceRotation", expectedControlType: "Quaternion"));
 
+            // The right controller's aim, to point at the menu with, and the line it draws.
+            var aim = new GameObject("Right Aim");
+            aim.transform.SetParent(rig.transform, false);
+            var aimDriver = aim.AddComponent<TrackedPoseDriver>();
+            aimDriver.positionInput = new InputActionProperty(new InputAction("right aim position",
+                binding: "<XRController>{RightHand}/pointerPosition", expectedControlType: "Vector3"));
+            aimDriver.rotationInput = new InputActionProperty(new InputAction("right aim rotation",
+                binding: "<XRController>{RightHand}/pointerRotation", expectedControlType: "Quaternion"));
+
             // Passthrough: the real room shows wherever the picture is transparent.
             new GameObject("AR Session").AddComponent<ARSession>();
             var cameraManager = head.AddComponent<ARCameraManager>();
@@ -137,21 +146,15 @@ namespace Darkroom.EditorTools
                 AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Splats.shader");
             viewerFields.ApplyModifiedPropertiesWithoutUndo();
 
-            var board = new GameObject("Hud");
+            // The status panel. It places itself: in front of the eyes or on the left hand.
+            var panelShader = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Panel.shader");
+            var board = new GameObject("Status");
             board.transform.SetParent(head.transform, false);
-            board.transform.localPosition = new Vector3(0f, -0.22f, 1.0f);
-            var text = board.AddComponent<TextMesh>();
-            text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            text.fontSize = 64;
-            text.characterSize = 0.011f;
-            text.anchor = TextAnchor.MiddleCenter;
-            text.alignment = TextAlignment.Center;
-            text.color = new Color(0.49f, 0.95f, 0.78f);
-            text.text = "Darkroom";
-            board.GetComponent<MeshRenderer>().sharedMaterial = text.font.material;
+            board.transform.localPosition = new Vector3(0f, -0.2f, 0.8f);
+            var statusPanel = MakePanel(board, panelShader, 0.46f, 0);
             var hud = board.AddComponent<Hud>();
             var hudFields = new SerializedObject(hud);
-            hudFields.FindProperty("text").objectReferenceValue = text;
+            hudFields.FindProperty("panel").objectReferenceValue = statusPanel;
             hudFields.FindProperty("viewer").objectReferenceValue = viewer;
             hudFields.ApplyModifiedPropertiesWithoutUndo();
 
@@ -189,8 +192,44 @@ namespace Darkroom.EditorTools
             hudFields.FindProperty("hand").objectReferenceValue = hand.transform;
             hudFields.ApplyModifiedPropertiesWithoutUndo();
 
+            // The menu and settings panel, and the line from the right hand that points at it.
+            var menuObject = new GameObject("Menu");
+            var menuPanelObject = new GameObject("Panel");
+            menuPanelObject.transform.SetParent(menuObject.transform, false);
+            var menuPanel = MakePanel(menuPanelObject, panelShader, 0.56f, 1);
+            var line = aim.AddComponent<LineRenderer>();
+            line.sharedMaterial = markerMaterial;
+            line.positionCount = 2;
+            line.useWorldSpace = true;
+            line.startWidth = 0.004f;
+            line.endWidth = 0.002f;
+            line.shadowCastingMode = ShadowCastingMode.Off;
+            line.receiveShadows = false;
+            line.enabled = false;
+            var menu = menuObject.AddComponent<Menu>();
+            var menuFields = new SerializedObject(menu);
+            menuFields.FindProperty("panel").objectReferenceValue = menuPanel;
+            menuFields.FindProperty("viewer").objectReferenceValue = viewer;
+            menuFields.FindProperty("controls").objectReferenceValue = controls;
+            menuFields.FindProperty("scanner").objectReferenceValue = scanner;
+            menuFields.FindProperty("head").objectReferenceValue = head.transform;
+            menuFields.FindProperty("pointer").objectReferenceValue = aim.transform;
+            menuFields.FindProperty("line").objectReferenceValue = line;
+            menuFields.ApplyModifiedPropertiesWithoutUndo();
+
             EditorSceneManager.SaveScene(scene, ScenePath);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
+        }
+
+        static Panel MakePanel(GameObject on, Shader shader, float width, int order)
+        {
+            var panel = on.AddComponent<Panel>();
+            var fields = new SerializedObject(panel);
+            fields.FindProperty("shader").objectReferenceValue = shader;
+            fields.FindProperty("width").floatValue = width;
+            fields.FindProperty("order").intValue = order;
+            fields.ApplyModifiedPropertiesWithoutUndo();
+            return panel;
         }
 
         public static void BuildAndroid()

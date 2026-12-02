@@ -312,10 +312,13 @@ app/                    the headset app, a Unity project (in progress; see "The 
   Assets/Darkroom/      Splats.shader, SplatCloud.cs: draw the streamed Gaussians, sorted
                         LsplStream.cs: the frame stream; DarkroomViewer.cs: ties them together
                         Scanner.cs: the scan (photos, the head's path, sending them)
-                        Headset.cs: floor-level tracking, render scale; Hud.cs: the readout
+                        Headset.cs: floor-level tracking, picture size; Hud.cs: the status panel
                         Controls.cs: the buttons and the fade; Backdrop.shader: the black
+                        Panel.cs, Panel.shader: a panel of text on a background
+                        Menu.cs: the menu, the settings and the questions; Settings.cs
   Assets/Editor/        ProjectSetup.cs: set up for a Quest and build, from the command line
                         StreamCapture.cs: the command-line check behind app_check.py
+                        PanelPreview.cs: a picture of the panels, without a headset
 demo/                   how the demo video was made: storyboard, offline renders, the cut
 ```
 
@@ -335,6 +338,25 @@ size where it was scanned, never one over the other.
 | B / Y | Switch between the real room and the reconstruction, fading through black |
 | A / X | Room scale, or a hologram on a table top in front of you |
 | Thumbstick press | Reset: stop training and forget the scene |
+| Menu button (left controller) | Open and close the menu |
+
+What the app says is on panels with a dark background, so that it reads against the real
+room, the black and the Gaussians alike. The status panel shows what is going on and how
+far it has got. The menu has everything the buttons do, a connection check, and the
+settings: training steps, the most Gaussians, the most photos in a scan, how sharp the
+picture may be, whether to show frame rate and timings, and English or Chinese. The right
+controller points a line at it and the trigger picks.
+
+Nothing that ends a task happens on one press, because a trigger is pulled by accident too
+easily. Finishing a scan, starting one over a scene that is being trained or shown,
+resetting, and leaving the app each ask first, on a panel that opens with "cancel" under
+the highlight: A confirms, B or a second pull of the trigger cancels, and twelve seconds
+without an answer is a no. While a scan is being sent the trigger does nothing.
+
+The app checks the connection before anything else and keeps checking: it tells apart no
+network at all, a server that does not answer, and a refused access token, says which on
+the status panel with what to do about it, and will not start a scan without a server to
+send it to.
 
 Tried on a Quest 3: the buttons switch as described and the real room shows through. With
 passthrough on and the reconstruction showing, 180,000 of 300,000 Gaussians in view, it
@@ -348,13 +370,18 @@ pose on every frame. Unity's OpenXR Meta package gives the pictures, their intri
 their timestamps but no camera pose, which is why the pose again comes from the head's
 path and the lens positions in `scripts/quest_cameras.json`. The app sends each photo's
 intrinsics with it; the head poses go out in WebXR's axes, with z flipped from Unity's.
-Photos are taken whatever the link is doing and sent behind, with three tries each. A wire
-pyramid is left where each photo was taken, pointing the way the head looked. The readout
-stays in front of the eyes while a scan is made and prepared, and rides on the left
-controller otherwise.
+Photos are taken whatever the link is doing and sent behind, each tried up to eight times
+with a pause after a failure, so a link that is down for a while loses nothing. Of the
+head's path only the poses around each photo are sent: every pose of a ten-minute scan was
+several megabytes, minutes on a slow link during which nothing seemed to happen. If the
+cameras give no new picture for two and a half seconds, as after the headset has slept,
+they are started again. A wire pyramid is left where each photo was taken, pointing the
+way the head looked. The status panel stays in front of the eyes while a scan is made and
+prepared, and rides on the left controller otherwise.
 
 The first scans made with it, outdoors on a Quest 3: 60 photos in 31 seconds, then 106 in
-63. The second, trained for 7000 steps, reaches 17.2 dB over its 14 held-out views.
+63. The second, trained for 7000 steps, reaches 17.2 dB over its 14 held-out views. A
+later one of 399 photos, trained for 15,000 steps, reaches 29.8 dB over 50.
 
 The time between a head pose being noted and the moment it is for was measured on that
 scan with `scripts/calibrate_scan.py`, which rebuilds it with each candidate offset and
@@ -381,6 +408,23 @@ one is for watching). The figure to rely on is `final` in `/api/status`, over ev
 held-out view once a run ends. On the scan above the old way gave 20.8 dB and this gives
 17.2. The figures under "Measured" are from before the change and flatter the web
 viewer's scans in the same way.
+
+**Keeping the frame rate.** Drawing Gaussians costs by the pixel, and that grows as a
+scene trains and as the wearer walks up to things. With the eye pictures at full size
+(1680x1760) the 399-photo scene took 25 to 33 ms of GPU time a frame with 133,000
+Gaussians in view, 32 frames a second, and 76 to 92 ms with 155,000. So the picture size
+looks after itself: after 1.2 seconds of late frames it drops a step (100, 85, 70, 60, 50
+percent), and after five seconds with the GPU done in about half the frame it rises one,
+never past the setting. That trades sharpness for smoothness. Two savings trade nothing:
+a quad is four vertices with six indices, not six vertices, and Gaussians wholly out of
+view are left out by the sort instead of being thrown away one by one on the GPU, which in
+the check's view is 62,000 of 114,000. `scripts/app_check.py` draws one frame both ways
+and fails if a single pixel differs; the first version of the culling changed 200,000 of
+them by up to 30 levels, because leaving Gaussians out had changed the depth range the
+sort keys are spread over, and so the order of the rest. What these two save on the
+headset has not been measured yet. "Measure the drawing cost" in the settings draws at
+three picture sizes and with half the Gaussians, to tell whether the GPU's time goes on
+filling pixels or on working out each Gaussian.
 
 Passthrough comes from Unity's OpenXR Meta package: an AR Camera Manager on the camera, a
 camera background with zero alpha, and the OpenXR features "Meta Quest: Camera

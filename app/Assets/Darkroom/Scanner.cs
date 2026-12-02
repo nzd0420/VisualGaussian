@@ -32,13 +32,13 @@ namespace Darkroom
     {
         const float EveryMs = 450f;     // between photos of one camera
         const float MaxTurn = 40f;      // degrees a second: faster than this, no photo
-        const int MaxPhotos = 240;      // both cameras together
         const int MaxSide = 1024;       // photos are scaled down to this
         const int JpegQuality = 88;
         const int MaxEncoding = 8;      // photos being turned into JPEGs at once
         const int MaxSending = 6;       // photos being sent at once
-        const int Tries = 3;            // for one photo, on a link that drops requests
-        const int Steps = 7000;
+        const int Tries = 8;            // for one photo, on a link that drops requests
+        const float RetryAfterMs = 2000f; // after a failed send, before any other
+        const float StaleMs = 2500f;    // no new picture for this long: start the cameras again
         // A pose is noted when its frame is drawn, but it is the head predicted for when that
         // frame reaches the eyes, a little later: so the head at the moment of a photo is
         // found this much earlier in the notes. Measured with scripts/calibrate_scan.py on a
@@ -93,9 +93,31 @@ namespace Darkroom
         public float Turning { get; private set; }
         /// <summary>Where the server is with the scan: building, uploading, starting.</summary>
         public string ServerStep { get; private set; } = "";
-        public string Note { get; private set; } = "";
+        /// <summary>Photos of this scan that could not be sent, after every try.</summary>
+        public int Lost { get; private set; }
+
+        /// <summary>What has gone wrong, for the wearer to read. Each new one is logged.</summary>
+        public string Note
+        {
+            get => note;
+            private set
+            {
+                if (value != note && value.Length > 0) Debug.Log($"[darkroom] note: {value}");
+                note = value;
+            }
+        }
+
+        string note = "";
+        double freshAt, sendAfter, pathAt;
+
+        // The moment of every photo of this scan, to know which head poses are worth sending.
+        readonly List<double> photoTimes = new List<double>();
+        const double PoseMarginMs = 250.0; // poses this near a photo are kept
+        UnityWebRequest pathRequest;
+        byte[] pathBody;
+        int pathTries;
         public bool TooFast => Turning > MaxTurn;
-        public bool Full => Photos >= MaxPhotos;
+        public bool Full => Photos >= Settings.MaxPhotos;
 
         static double NowMs => System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0
             / System.Diagnostics.Stopwatch.Frequency;
@@ -103,7 +125,12 @@ namespace Darkroom
         void OnEnable()
         {
             trigger = new InputAction("scan", InputActionType.Button, "<XRController>/triggerPressed");
-            trigger.performed += _ => Toggle();
+            trigger.performed += _ =>
+            {
+                // While the menu or a question is open the trigger picks from it.
+                if (Menu.HasInput || Time.unscaledTimeAsDouble - toggledAt < 1.0) return;
+                Request();
+            };
             trigger.Enable();
             if (viewer != null) viewer.WasReset += Abort;
         }
@@ -182,14 +209,45 @@ namespace Darkroom
             Permission.RequestUserPermissions(CameraPermissions, callbacks);
         }
 
-        void Toggle()
+        /// <summary>Start a scan, or finish the one being made.</summary>
+        /// <summary>
+        /// What the trigger asks for: start a scan, or finish the one being made. A trigger
+        /// is easily pulled by accident, so anything that would end something under way is
+        /// asked about first: finishing a scan, and starting one over a scene that is being
+        /// trained or shown. While a scan is being sent it does nothing at all.
+        /// </summary>
+        public void Request()
         {
-            // One pull can register twice; a scan that short has nothing in it.
-            if (Time.unscaledTimeAsDouble - toggledAt < 2.5) return;
             toggledAt = Time.unscaledTimeAsDouble;
             Debug.Log($"[darkroom] trigger, while {State}");
+            if (State == Phase.Scanning)
+            {
+                Menu.Ask(Settings.Say("Finish the scan?", "结束扫描?"),
+                    Settings.Say($"{Photos} photos taken. They will be sent and trained.", $"已拍 {Photos} 张照片,将发送并开始训练。"),
+                    FinishNow);
+            }
+            else if (State == Phase.Idle)
+            {
+                string training = viewer.Status.state;
+                if (viewer.HasScene || training == "training" || training == "loading")
+                {
+                    Menu.Ask(Settings.Say("Start a new scan?", "开始新的扫描?"),
+                        Settings.Say("Training stops and the scene on show is discarded.", "当前的训练会停止,显示中的场景会被丢弃。"),
+                        Begin);
+                }
+                else Begin();
+            }
+            else
+            {
+                Note = Settings.Say("The scan is being sent. Thumbstick press: give it up", "扫描正在发送。按下摇杆可放弃");
+            }
+        }
+
+        /// <summary>Finish the scan being made, with no question asked.</summary>
+        public void FinishNow()
+        {
+            toggledAt = Time.unscaledTimeAsDouble;
             if (State == Phase.Scanning) Finish();
-            else if (State == Phase.Idle) Begin();
         }
 
         void Begin()
@@ -198,6 +256,16 @@ namespace Darkroom
             {
                 Note = "allow the headset cameras, then pull the trigger again";
                 AskForCameras();
+                return;
+            }
+            // A scan is no use without the server: say why rather than take photos that
+            // cannot go anywhere.
+            if (viewer.Connection != DarkroomViewer.Link.Ok)
+            {
+                Note = viewer.Connection == DarkroomViewer.Link.Checking
+                    ? Settings.Say("Still checking the connection: try again in a moment", "还在检查连接,请稍后再试")
+                    : Settings.Say("No connection to the server: cannot scan", "没有连上服务器,无法扫描");
+                viewer.CheckConnection();
                 return;
             }
             viewer.ForgetScene(); // the real room has to be visible to scan it
@@ -224,6 +292,15 @@ namespace Darkroom
                 request.Dispose();
             }
             sending.Clear();
+            // The head's path too: left to arrive late it would start training a scan that
+            // was given up, over whatever is being done by then.
+            if (pathRequest != null)
+            {
+                pathRequest.Abort();
+                pathRequest.Dispose();
+                pathRequest = null;
+            }
+            pathBody = null;
             State = Phase.Idle;
         }
 
@@ -233,7 +310,10 @@ namespace Darkroom
             poses.Clear();
             DropTaken();
             waiting.Clear();
-            Photos = Sent = 0;
+            photoTimes.Clear();
+            Photos = Sent = Lost = 0;
+            freshAt = NowMs;
+            sendAfter = 0.0;
             numbers[0] = numbers[1] = 0;
             lastStamp[0] = lastStamp[1] = 0.0;
             photoAt = 0.0;
@@ -261,7 +341,11 @@ namespace Darkroom
             Send();
             bool idle = taken.Count == 0 && encoding == 0 && waiting.Count == 0 && sending.Count == 0;
             if (State == Phase.Sending && idle) SendPath();
-            if (State == Phase.Preparing) FollowServer();
+            if (State == Phase.Preparing)
+            {
+                SendPathWhenDue();
+                if (pathBody == null && State == Phase.Preparing) FollowServer();
+            }
         }
 
         // Whatever goes wrong with one photo, the scan carries on and says what it was.
@@ -303,25 +387,59 @@ namespace Darkroom
         void Photograph()
         {
             var cameras = cameraManager != null ? cameraManager.subsystem as MetaOpenXRCameraSubsystem : null;
-            if (cameras == null)
+            int before = taken.Count;
+            if (cameras != null)
             {
-                Note = "the camera is not running";
+                if (cameras.TryAcquireLatestStereoCpuImagePair(out var pair))
+                {
+                    Keep(cameras, 0, pair.leftEyeImageCinfo);
+                    Keep(cameras, 1, pair.rightEyeImageCinfo);
+                }
+                if (taken.Count == before)
+                {
+                    // When the two cameras' pictures cannot be matched the pair handed out
+                    // is the previous one again: ask each camera for its own newest.
+                    if (cameras.TryAcquireLatestCpuImageForPosition(
+                            MetaOpenXRCameraSubsystem.CameraPosition.LeftEye, out var left))
+                    {
+                        Keep(cameras, 0, left);
+                    }
+                    if (cameras.TryAcquireLatestCpuImageForPosition(
+                            MetaOpenXRCameraSubsystem.CameraPosition.RightEye, out var right))
+                    {
+                        Keep(cameras, 1, right);
+                    }
+                }
+            }
+            if (taken.Count > before)
+            {
+                freshAt = NowMs;
+                if (Note.StartsWith("the cameras", StringComparison.Ordinal)) Note = "";
                 return;
             }
-            if (cameras.TryAcquireLatestStereoCpuImagePair(out var pair))
+            // Nothing new. After the headset has slept the cameras can stay silent until
+            // they are started again, so do that rather than wait for ever.
+            if (NowMs - freshAt > StaleMs)
             {
-                Keep(cameras, 0, pair.leftEyeImageCinfo);
-                Keep(cameras, 1, pair.rightEyeImageCinfo);
+                Note = cameras == null ? "the cameras are not running: starting them"
+                    : "the cameras give no new picture: starting them again";
+                RestartCameras();
+                freshAt = NowMs;
             }
-            else if (cameras.TryAcquireLatestCpuImageForPosition(
-                         MetaOpenXRCameraSubsystem.CameraPosition.LeftEye, out var left))
-            {
-                Keep(cameras, 0, left);
-            }
-            else
-            {
-                Note = "no picture from the cameras yet";
-            }
+        }
+
+        void RestartCameras()
+        {
+            if (cameraManager == null) return;
+            cameraManager.enabled = false;
+            cameraManager.enabled = true;
+            Debug.Log("[darkroom] cameras started again");
+        }
+
+        // Taking the headset off pauses the app; the cameras do not always come back with it.
+        void OnApplicationPause(bool paused)
+        {
+            if (!paused && CamerasAllowed()) RestartCameras();
         }
 
         void Keep(MetaOpenXRCameraSubsystem cameras, int side, XRCpuImage.Cinfo info)
@@ -389,6 +507,7 @@ namespace Darkroom
                         + $" sent as {width}x{height}; converted in {ms:F1} ms; clock: {imageClock}");
                 }
                 Photos++;
+                photoTimes.Add(takenAt - LatencyMs);
                 encoding++;
                 string path = query.ToString();
                 Task.Run(() =>
@@ -447,7 +566,7 @@ namespace Darkroom
             {
                 encoding--;
                 if (State == Phase.Idle) continue; // the scan was given up meanwhile
-                if (photo.jpeg == null) Photos--;
+                if (photo.jpeg == null) Photos--; // never became a photo
                 else waiting.Enqueue(photo);
             }
             for (int i = sending.Count - 1; i >= 0; i--)
@@ -460,21 +579,27 @@ namespace Darkroom
                     Sent++;
                     if (Sent == 1) Debug.Log("[darkroom] the first photo has reached the server");
                 }
-                else if (photo.tries < Tries)
-                {
-                    waiting.Enqueue(photo);
-                }
                 else
                 {
-                    Photos--;
-                    Note = $"a photo was not sent: {request.error}";
-                    Debug.LogWarning($"[darkroom] a photo was not sent after {Tries} tries:"
-                        + $" {request.responseCode} {request.error}");
+                    // Wait a moment before sending anything more: a link that is down fails
+                    // at once, and would use up every try in a second.
+                    sendAfter = NowMs + RetryAfterMs;
+                    Note = $"the server cannot be reached: {request.error}";
+                    if (photo.tries < Tries)
+                    {
+                        waiting.Enqueue(photo);
+                    }
+                    else
+                    {
+                        Lost++;
+                        Debug.LogWarning($"[darkroom] a photo was not sent after {Tries} tries:"
+                            + $" {request.responseCode} {request.error}");
+                    }
                 }
                 request.Dispose();
                 sending.RemoveAt(i);
             }
-            while (sending.Count < MaxSending && waiting.Count > 0)
+            while (NowMs >= sendAfter && sending.Count < MaxSending && waiting.Count > 0)
             {
                 Photo photo = waiting.Dequeue();
                 photo.tries++;
@@ -490,39 +615,74 @@ namespace Darkroom
 
         void SendPath()
         {
-            var body = new StringBuilder(poses.Count * 96);
+            // The server only looks up the head at the moment of each photo, so only the
+            // poses around those moments are sent: a few hundred kilobytes, where every
+            // pose of a long scan is several megabytes and minutes on a slow link.
+            photoTimes.Sort();
+            var body = new StringBuilder(64 * 1024);
             body.Append("{\"poses\":[");
-            for (int i = 0; i < poses.Count; i++)
+            int kept = 0, next = 0;
+            foreach (double[] row in poses)
             {
-                double[] row = poses[i];
-                body.Append(i == 0 ? "[" : ",[");
-                body.Append(row[0].ToString("F3", CultureInfo.InvariantCulture));
+                while (next < photoTimes.Count && photoTimes[next] < row[0] - PoseMarginMs) next++;
+                if (next >= photoTimes.Count) break;
+                if (photoTimes[next] > row[0] + PoseMarginMs) continue; // no photo near this pose
+                body.Append(kept++ == 0 ? "[" : ",[");
+                body.Append(row[0].ToString("F2", CultureInfo.InvariantCulture));
                 for (int k = 1; k < row.Length; k++)
                 {
-                    body.Append(',').Append(row[k].ToString("R", CultureInfo.InvariantCulture));
+                    body.Append(',').Append(row[k].ToString(k < 4 ? "F4" : "F6", CultureInfo.InvariantCulture));
                 }
                 body.Append(']');
             }
             body.AppendFormat(CultureInfo.InvariantCulture,
-                "],\"options\":{{\"steps\":{0},\"timebase\":\"unity\",\"latency_ms\":{1},\"record\":false}}}}",
-                Steps, LatencyMs);
-            Debug.Log($"[darkroom] scan {scanId}: {Sent} photos sent; sending {poses.Count} poses");
-            var request = viewer.Stream.Request($"/scan/finish?id={scanId}", "POST",
-                Encoding.UTF8.GetBytes(body.ToString()));
-            request.downloadHandler = new DownloadHandlerBuffer();
-            request.SendWebRequest().completed += _ =>
-            {
-                if (request.result != UnityWebRequest.Result.Success)
-                {
-                    Note = $"the scan was not sent: {request.error}";
-                    Debug.LogWarning($"[darkroom] the head's path was not sent: {request.responseCode} {request.error}");
-                    State = Phase.Idle;
-                }
-                request.Dispose();
-            };
+                "],\"options\":{{\"steps\":{0},\"cap\":{2},\"timebase\":\"unity\",\"latency_ms\":{1},\"record\":false}}}}",
+                Settings.Steps, LatencyMs, Settings.Cap);
+            pathBody = Encoding.UTF8.GetBytes(body.ToString());
+            Debug.Log($"[darkroom] scan {scanId}: {Sent} photos sent, {Lost} lost; sending {kept} of {poses.Count} poses,"
+                + $" {pathBody.Length / 1024} kB");
             poses.Clear();
-            ServerStep = "sent";
+            pathTries = 0;
+            pathAt = 0.0;
+            ServerStep = "path";
             State = Phase.Preparing;
+        }
+
+        // Sends the head's path, again if it does not arrive: a scan is not to be lost to
+        // one dropped request after all its photos have gone up.
+        void SendPathWhenDue()
+        {
+            if (pathBody == null) return;
+            if (pathRequest != null)
+            {
+                if (!pathRequest.isDone) return;
+                bool arrived = pathRequest.result == UnityWebRequest.Result.Success;
+                string error = $"{pathRequest.responseCode} {pathRequest.error}";
+                pathRequest.Dispose();
+                pathRequest = null;
+                if (arrived)
+                {
+                    pathBody = null;
+                    ServerStep = "sent";
+                    Debug.Log($"[darkroom] scan {scanId}: the head's path has reached the server");
+                    return;
+                }
+                Debug.LogWarning($"[darkroom] the head's path was not sent (try {pathTries}): {error}");
+                if (pathTries >= Tries)
+                {
+                    Note = Settings.Say("The scan could not be sent: ", "扫描没能发出去:") + error;
+                    pathBody = null;
+                    State = Phase.Idle;
+                    return;
+                }
+                pathAt = NowMs + RetryAfterMs;
+            }
+            if (NowMs < pathAt) return;
+            pathTries++;
+            pathRequest = viewer.Stream.Request($"/scan/finish?id={scanId}", "POST", pathBody);
+            pathRequest.downloadHandler = new DownloadHandlerBuffer();
+            pathRequest.timeout = 120;
+            pathRequest.SendWebRequest();
         }
 
         [Serializable]

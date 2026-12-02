@@ -34,21 +34,52 @@ namespace Darkroom
         void OnEnable()
         {
             block = new MaterialPropertyBlock();
-            viewButton = Button("view", "secondaryButton", () =>
-            {
-                if (viewer.HasScene && !viewer.Table) target = 1f - target;
-                Debug.Log($"[darkroom] B/Y: now wants {(target > 0.5f ? "the reconstruction" : "the real room")}");
-            });
-            tableButton = Button("table", "primaryButton", () =>
-            {
-                viewer.Table = !viewer.Table;
-                Debug.Log($"[darkroom] A/X: table top {(viewer.Table ? "on" : "off")}");
-            });
-            resetButton = Button("reset", "thumbstickClicked", () =>
-            {
-                viewer.ResetAll();
-                target = 0f;
-            });
+            // While the menu is open the buttons are left alone: it has all of this on it.
+            viewButton = Button("view", "secondaryButton", () => { if (!Menu.HasInput) ToggleView(); });
+            tableButton = Button("table", "primaryButton", () => { if (!Menu.HasInput) ToggleTable(); });
+            resetButton = Button("reset", "thumbstickClicked", () => { if (!Menu.HasInput) RequestReset(); });
+            scanner = GetComponent<Scanner>();
+        }
+
+        Scanner scanner;
+
+        /// <summary>A reset would end something: a scan, a scene being trained or shown.</summary>
+        public bool SomethingToLose => viewer.HasScene || viewer.Status.state == "training"
+            || viewer.Status.state == "loading" || (scanner != null && scanner.State != Scanner.Phase.Idle);
+
+        /// <summary>Reset, once the wearer has said they mean it. A thumbstick is pressed
+        /// by accident as easily as a trigger is pulled.</summary>
+        public void RequestReset()
+        {
+            if (!SomethingToLose) return;
+            Scanner.Phase phase = scanner != null ? scanner.State : Scanner.Phase.Idle;
+            string losing = phase == Scanner.Phase.Scanning
+                    ? Settings.Say($"The scan being made ({scanner.Photos} photos) is thrown away.", $"正在进行的扫描({scanner.Photos} 张照片)会被丢弃。")
+                : phase != Scanner.Phase.Idle
+                    ? Settings.Say("The scan being sent is given up.", "正在发送的扫描会被放弃。")
+                    : Settings.Say("Training stops and the scene is forgotten.", "训练会停止,场景会被清除。");
+            Menu.Ask(Settings.Say("Reset?", "重置?"), losing, ResetAll);
+        }
+
+        /// <summary>The real room, or the reconstruction.</summary>
+        public void ToggleView()
+        {
+            if (viewer.HasScene && !viewer.Table) target = 1f - target;
+            Debug.Log($"[darkroom] view: now wants {(target > 0.5f ? "the reconstruction" : "the real room")}");
+        }
+
+        /// <summary>Room scale, or a hologram on a table top.</summary>
+        public void ToggleTable()
+        {
+            viewer.Table = !viewer.Table;
+            Debug.Log($"[darkroom] table top {(viewer.Table ? "on" : "off")}");
+        }
+
+        /// <summary>Stop training and forget the scene.</summary>
+        public void ResetAll()
+        {
+            viewer.ResetAll();
+            target = 0f;
         }
 
         // The same button on either hand.

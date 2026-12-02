@@ -25,6 +25,7 @@ namespace Darkroom
         static readonly int OrderId = Shader.PropertyToID("_Order");
         static readonly int ToWorldId = Shader.PropertyToID("_SplatToWorld");
         static readonly int OpacityId = Shader.PropertyToID("_Opacity");
+        static readonly int FirstId = Shader.PropertyToID("_First");
 
         readonly Material material;
         readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
@@ -34,6 +35,7 @@ namespace Darkroom
         NativeArray<int> buckets;
         NativeReference<int> sortedCount;
         GraphicsBuffer splatBuffer, orderBuffer;
+        readonly GraphicsBuffer quadIndices; // two triangles over a quad's four corners
         JobHandle sortHandle;
         bool sorting;
         long started;
@@ -61,11 +63,17 @@ namespace Darkroom
         /// <summary>1 draws the scene as trained; lower fades it out.</summary>
         public float Opacity = 1f;
 
+        /// <summary>Leave out this fraction of the Gaussians, the farthest first. Only for
+        /// measuring what they cost: the picture is wrong with anything but 0.</summary>
+        public float SkipFraction;
+
         public SplatCloud(Shader shader, int initialCapacity = 320_000)
         {
             material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
             buckets = new NativeArray<int>(1 << KeyBits, Allocator.Persistent);
             sortedCount = new NativeReference<int>(Allocator.Persistent);
+            quadIndices = new GraphicsBuffer(GraphicsBuffer.Target.Index, 6, sizeof(ushort));
+            quadIndices.SetData(new ushort[] { 0, 1, 2, 0, 2, 3 });
             Allocate(initialCapacity);
         }
 
@@ -127,15 +135,36 @@ namespace Darkroom
         /// </summary>
         public void Sort(Vector3 eye, Vector3 forward, bool wait = false)
         {
+            Sort(eye, Quaternion.LookRotation(forward), Vector4.zero, wait);
+        }
+
+        /// <summary>
+        /// The same, also leaving out the Gaussians that cannot be seen: `rotation` is the
+        /// viewer's, and `tangents` the edges of what they see as tangents of the angles
+        /// from straight ahead (left, right, down, up; left and down negative), for both
+        /// eyes together. All zero means not known: nothing is left out for being off to
+        /// the side. The edges are widened here, since the order is used a frame or two
+        /// after the head pose it was worked out for.
+        /// </summary>
+        public void Sort(Vector3 eye, Quaternion rotation, Vector4 tangents, bool wait = false)
+        {
             if (sorting && (wait || sortHandle.IsCompleted)) FinishSort(apply: true);
             if (sorting || Count == 0) return;
             started = System.Diagnostics.Stopwatch.GetTimestamp();
+            Matrix4x4 across = ToWorld.transpose;
             sortHandle = new SortJob
             {
                 Packed = packed, Count = Count,
                 Eye = ToWorld.inverse.MultiplyPoint3x4(eye),
                 // forward . (ToWorld x) = (ToWorld^T forward) . x: depth stays in world units.
-                Forward = ToWorld.transpose.MultiplyVector(forward),
+                Forward = across.MultiplyVector(rotation * Vector3.forward),
+                Right = across.MultiplyVector(rotation * Vector3.right),
+                Up = across.MultiplyVector(rotation * Vector3.up),
+                Edges = tangents * 1.25f,
+                Cull = tangents != Vector4.zero,
+                // A Gaussian reaches three of its standard deviations; 5 cm more covers the
+                // distance between the eyes and the point between them.
+                WorldPerUnit = Mathf.Pow(Mathf.Abs(ToWorld.determinant), 1f / 3f),
                 Depths = depths, Buckets = buckets, Sorted = sorted, SortedCount = sortedCount,
             }.Schedule();
             JobHandle.ScheduleBatchedJobs(); // start now, not when the frame's jobs are flushed
@@ -161,7 +190,10 @@ namespace Darkroom
             block.SetBuffer(OrderId, orderBuffer);
             block.SetMatrix(ToWorldId, ToWorld);
             block.SetFloat(OpacityId, Opacity);
+            block.SetInt(FirstId, Skipped);
         }
+
+        int Skipped => Mathf.Clamp(Mathf.RoundToInt(Drawn * SkipFraction), 0, Mathf.Max(0, Drawn - 1));
 
         /// <summary>Draw in every camera this frame (both eyes of a headset).</summary>
         public void Draw(int layer = 0)
@@ -176,7 +208,8 @@ namespace Darkroom
                 shadowCastingMode = ShadowCastingMode.Off,
                 receiveShadows = false,
             };
-            Graphics.RenderPrimitives(parameters, MeshTopology.Triangles, 6, Drawn);
+            Graphics.RenderPrimitivesIndexed(parameters, MeshTopology.Triangles, quadIndices, 6, 0,
+                Drawn - Skipped);
         }
 
         /// <summary>Draw into whatever the command buffer is rendering to.</summary>
@@ -184,8 +217,8 @@ namespace Darkroom
         {
             if (Drawn == 0 || Opacity <= 0f) return;
             Bind(properties);
-            commands.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 6,
-                Drawn, properties);
+            commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 0,
+                MeshTopology.Triangles, 6, Drawn - Skipped, properties);
         }
 
         public void Dispose()
@@ -198,20 +231,25 @@ namespace Darkroom
             if (sortedCount.IsCreated) sortedCount.Dispose();
             splatBuffer?.Dispose();
             orderBuffer?.Dispose();
+            quadIndices?.Dispose();
             if (material != null) UnityEngine.Object.DestroyImmediate(material);
         }
 
         /// <summary>
         /// Orders the Gaussians far to near along the view direction with a counting sort on
-        /// 16-bit depth keys. Leaves out those switched off (zero opacity) and those behind
-        /// the viewer, which the shader would throw away anyway.
+        /// 16-bit depth keys. Leaves out those switched off (zero opacity), those behind the
+        /// viewer, and those wholly outside what the viewer sees: none of them would put a
+        /// pixel on the screen, and every one left out is vertices the GPU does not run.
         /// </summary>
         [BurstCompile]
         struct SortJob : IJob
         {
             [ReadOnly] public NativeArray<uint> Packed;
             public int Count;
-            public float3 Eye, Forward;
+            public float3 Eye, Forward, Right, Up;
+            public float4 Edges; // tangents: left, right, down, up
+            public bool Cull;
+            public float WorldPerUnit;
             public NativeArray<float> Depths;
             public NativeArray<int> Buckets;
             public NativeArray<uint> Sorted;
@@ -229,13 +267,31 @@ namespace Darkroom
                     {
                         var centre = new float3(math.f16tof32(w1 & 0xffff), math.f16tof32(w1 >> 16),
                             math.f16tof32(w2 & 0xffff));
-                        depth = math.dot(centre - Eye, Forward);
-                        if (depth < Behind) depth = float.NaN;
-                        else
+                        float3 from = centre - Eye;
+                        depth = math.dot(from, Forward);
+                        // The range of depths that the keys are spread over is taken from
+                        // every Gaussian in front, seen or not: then leaving some out moves
+                        // no other from one key to the next, and the order of those that
+                        // are drawn is exactly what it would be with none left out.
+                        if (depth >= Behind)
                         {
                             nearest = math.min(nearest, depth);
                             farthest = math.max(farthest, depth);
                         }
+                        if (depth >= Behind && Cull)
+                        {
+                            // Its widest standard deviation, from the three packed log-scales.
+                            uint w3 = Packed[i * 4 + 3];
+                            uint widest = math.max(w3 & 0xff, math.max((w3 >> 8) & 0xff, (w3 >> 16) & 0xff));
+                            float reach = 3f * WorldPerUnit * math.exp(-12f + (widest - 1f) * (21f / 254f)) + 0.05f;
+                            float x = math.dot(from, Right), y = math.dot(from, Up), ahead = math.max(depth, 0f);
+                            if (x - reach > ahead * Edges.y || x + reach < ahead * Edges.x
+                                || y - reach > ahead * Edges.w || y + reach < ahead * Edges.z)
+                            {
+                                depth = float.NaN;
+                            }
+                        }
+                        if (depth < Behind) depth = float.NaN;
                     }
                     Depths[i] = depth;
                 }

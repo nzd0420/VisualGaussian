@@ -5,6 +5,12 @@
 // The projection follows Spark's splat vertex shader (viewer/vendor/spark.module.js), so
 // the picture matches the web viewer: 0.3 px of blur with the opacity lowered to keep the
 // same total, quads cut off at sqrt(5) standard deviations.
+//
+// Two things save work without changing a pixel (scripts/app_check.py draws a frame both
+// ways and compares): a quad is four vertices drawn with six indices, not six vertices;
+// and Gaussians out of view never get here, because the sort leaves them out. Shrinking a
+// faint Gaussian's quad to the part of it that is kept was tried too: it changed 96 pixels
+// in a million by one level, from rounding, so it was left out.
 Shader "Darkroom/Splats"
 {
     SubShader
@@ -28,6 +34,7 @@ Shader "Darkroom/Splats"
             StructuredBuffer<uint> _Order;  // Gaussian indices, far to near
             float4x4 _SplatToWorld;         // may mirror: the covariance is carried through it
             float _Opacity;
+            int _First;                     // how many of the farthest to leave out (for measuring)
 
             static const float MaxStdDev = 2.2360679;
             static const float MinAlpha = 0.5 / 255.0;
@@ -35,9 +42,8 @@ Shader "Darkroom/Splats"
             static const float MaxPixelRadius = 512.0;
             static const float LnScaleMin = -12.0;
             static const float LnScaleStep = 21.0 / 254.0;
-            static const float2 Corners[6] = {
-                float2(-1, -1), float2(1, -1), float2(1, 1),
-                float2(-1, -1), float2(1, 1), float2(-1, 1)
+            static const float2 Corners[4] = {
+                float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1)
             };
 
             struct appdata
@@ -90,7 +96,7 @@ Shader "Darkroom/Splats"
                 #else
                     uint slot = v.instanceID;
                 #endif
-                uint at = _Order[slot] * 4;
+                uint at = _Order[slot + _First] * 4;
                 uint w0 = _Splats[at], w1 = _Splats[at + 1], w2 = _Splats[at + 2], w3 = _Splats[at + 3];
 
                 float alpha = (w0 >> 24) / 255.0;

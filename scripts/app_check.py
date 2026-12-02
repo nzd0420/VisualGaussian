@@ -111,7 +111,11 @@ def main():
     print(f"stream: {summary['frames']} frames, {summary['megabytes']} MB in {summary['seconds']} s; "
           f"slowest decode {summary['worst_decode_ms']} ms")
     print(f"scene: {summary['gaussians']} Gaussians at step {summary['last_step']}; "
-          f"{summary['drawn']} in view, sorted in {summary['sort_ms']} ms")
+          f"{summary['in_view']} in view, sorted in {summary['sort_ms']} ms")
+    # A saving that must not change the picture: the same frame drawn with and without it.
+    changed = summary["culling_changed_pixels"]
+    print(f"leaving out the {summary['not_culled'] - summary['in_view']} Gaussians out of view "
+          f"changes {changed} pixels")
     worst = math.inf
     for name, yaw in (("final_front", 0.0), ("final_side", 90.0)):
         shot = np.asarray(Image.open(out / f"{name}.png").convert("RGB"))
@@ -123,9 +127,10 @@ def main():
         print(f"{name}: wall PSNR {wall:.1f} dB against the ray-traced picture "
               f"(mirrored it would be {mirrored:.1f})")
     print(f"pictures in {out}")
-    if not summary["finished"] or worst < 15:
+    if not summary["finished"] or worst < 15 or changed:
         sys.exit("FAILED: " + ("the run did not finish" if not summary["finished"]
-                                else "the pictures do not match the room"))
+                                else "the pictures do not match the room" if worst < 15
+                                else "a saving that should be invisible changed the picture"))
     print("OK")
 
 

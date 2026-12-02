@@ -5,16 +5,18 @@ using UnityEngine.XR;
 namespace Darkroom
 {
     /// <summary>
-    /// A few lines of text: how fast the app is drawing and what it is showing. While a scan
-    /// is being made or prepared it stays in front of the eyes, where it is the only feedback
+    /// The status panel: what the app is doing and how far it has got. While a scan is
+    /// being made or prepared it stays in front of the eyes, where it is the only feedback
     /// there is; otherwise it rides on the left controller like a wristwatch, as in the web
-    /// viewer. With no left controller in sight it floats in front of the eyes. The same
-    /// numbers go to the log once a second (`adb logcat -s Unity`), so they can be read from
-    /// a computer while someone wears the headset.
+    /// viewer. With no left controller in sight it floats in front of the eyes.
+    ///
+    /// Frame rate and timings are on it only when asked for in the settings, but they go to
+    /// the log once a second regardless (`adb logcat -s Unity`), so they can be read from a
+    /// computer while someone wears the headset.
     /// </summary>
     public sealed class Hud : MonoBehaviour
     {
-        [SerializeField] TextMesh text;
+        [SerializeField] Panel panel;
         [SerializeField] DarkroomViewer viewer;
         [SerializeField] Controls controls;
         [SerializeField] Scanner scanner;
@@ -22,7 +24,8 @@ namespace Darkroom
 
         readonly List<XRDisplaySubsystem> displays = new List<XRDisplaySubsystem>();
         readonly FrameTiming[] timings = new FrameTiming[1];
-        float since, worst, cpuMs, gpuMs, logAt;
+        readonly List<Panel.Row> rows = new List<Panel.Row>();
+        float since, worst, cpuMs, gpuMs, logAt, fps, worstShown, refresh;
         int frames;
 
         void Place()
@@ -36,22 +39,28 @@ namespace Darkroom
             if (held)
             {
                 // Above the controller, leaning back to face the eyes.
-                transform.localPosition = new Vector3(0f, 0.07f, 0.04f);
+                transform.localPosition = new Vector3(0f, 0.09f, 0.04f);
                 transform.localRotation = Quaternion.Euler(55f, 0f, 0f);
-                transform.localScale = Vector3.one * 0.28f;
+                transform.localScale = Vector3.one * 0.42f;
             }
             else
             {
                 // Low in the view and leaning back a little, out of the way of the room.
                 transform.localPosition = new Vector3(0f, -0.2f, 0.8f);
                 transform.localRotation = Quaternion.Euler(20f, 0f, 0f);
-                transform.localScale = Vector3.one * 0.75f;
+                transform.localScale = Vector3.one * 0.85f;
             }
         }
 
         void Update()
         {
             Place();
+            Measure();
+            if (panel != null) Compose(panel, viewer, controls, scanner, fps, refresh, gpuMs);
+        }
+
+        void Measure()
+        {
             SubsystemManager.GetSubsystems(displays);
             XRDisplaySubsystem display = displays.Count > 0 ? displays[0] : null;
             float frame = Time.unscaledDeltaTime;
@@ -66,54 +75,174 @@ namespace Darkroom
             }
             if (since < 0.5f) return;
 
-            float fps = frames / since, refresh = 0f;
+            fps = frames / since;
+            worstShown = worst * 1000f;
             if (display != null) display.TryGetDisplayRefreshRate(out refresh);
-            SplatCloud cloud = viewer != null ? viewer.Cloud : null;
-            FrameHeader shown = viewer != null ? viewer.LastFrame : null;
-            string state = viewer != null ? viewer.Status.state : "";
-            string error = viewer != null && viewer.Stream != null ? viewer.Stream.Error : "";
-            string line1 = $"{fps:F0} fps of {refresh:F0}   worst frame {worst * 1000f:F0} ms   "
-                + $"cpu {cpuMs:F1} ms   gpu {gpuMs:F1} ms";
-            string line2 = cloud == null ? "no scene"
-                : $"{cloud.Drawn:N0} of {cloud.Count:N0} Gaussians   sort {cloud.SortMs:F1} ms   "
-                    + $"upload {cloud.UploadMs:F1} ms";
-            string line3 = (shown != null ? $"step {shown.step}   " : "waiting for the server   ")
-                + state + (error.Length > 0 ? "   " + error : "");
-            string showing = viewer == null || !viewer.HasScene ? "no scene: the real room"
-                : viewer.Table ? "table top"
-                : controls != null && !controls.WantsReconstruction ? "the real room" : "reconstruction";
-            line3 += "   |   " + showing;
-            string hint = "trigger: scan   B/Y: real room or reconstruction   A/X: table top   stick press: reset";
-            if (scanner != null && scanner.State != Scanner.Phase.Idle)
-            {
-                // While scanning this is the only feedback there is.
-                line3 = scanner.State == Scanner.Phase.Scanning
-                        ? $"SCANNING   {scanner.Photos} photos ({scanner.Sent} sent)"
-                    : scanner.State == Scanner.Phase.Sending ? $"sending the photos: {scanner.Sent} of {scanner.Photos}"
-                    : $"preparing the scan: {scanner.ServerStep}";
-                hint = scanner.State != Scanner.Phase.Scanning ? "the scene will appear around you"
-                    : scanner.TooFast ? "turning too fast: slow down"
-                    : scanner.Full ? "enough photos: pull the trigger"
-                    : "move slowly around things   trigger: finish";
-            }
-            if (scanner != null && scanner.Note.Length > 0) hint = scanner.Note;
-            if (text != null) text.text = line1 + "\n" + line2 + "\n" + line3 + "\n" + hint;
             if (Time.unscaledTime >= logAt)
             {
                 logAt = Time.unscaledTime + 1f;
-                Debug.Log("[darkroom] " + line1 + " | " + line2 + " | " + line3
-                    + $" | eye {XREyeSize(display)}");
+                SplatCloud cloud = viewer != null ? viewer.Cloud : null;
+                FrameHeader shown = viewer != null ? viewer.LastFrame : null;
+                string state = viewer != null ? viewer.Status.state : "";
+                string error = viewer != null && viewer.Stream != null ? viewer.Stream.Error : "";
+                string showing = viewer == null || !viewer.HasScene ? "no scene: the real room"
+                    : viewer.Table ? "table top"
+                    : controls != null && !controls.WantsReconstruction ? "the real room" : "reconstruction";
+                string scan = scanner == null || scanner.State == Scanner.Phase.Idle ? ""
+                    : $"   {scanner.State} {scanner.Photos} photos ({scanner.Sent} sent) {scanner.ServerStep}";
+                Debug.Log($"[darkroom] {fps:F0} fps of {refresh:F0}   worst frame {worstShown:F0} ms   "
+                    + $"cpu {cpuMs:F1} ms   gpu {gpuMs:F1} ms | "
+                    + (cloud == null ? "no scene" : $"{cloud.Drawn:N0} of {cloud.Count:N0} Gaussians   "
+                        + $"sort {cloud.SortMs:F1} ms   upload {cloud.UploadMs:F1} ms")
+                    + " | " + (shown != null ? $"step {shown.step}   " : "waiting for the server   ")
+                    + state + (error.Length > 0 ? "   " + error : "") + "   |   " + showing + scan
+                    + $" | eye {EyeSize(display)} at {Headset.RenderPercent}%");
             }
             since = 0f;
             frames = 0;
             worst = 0f;
         }
 
-        static string XREyeSize(XRDisplaySubsystem display)
+        static string EyeSize(XRDisplaySubsystem display)
         {
             if (display == null || !display.running) return "no headset display";
             var camera = Camera.main;
             return camera != null ? $"{camera.pixelWidth}x{camera.pixelHeight}" : "no camera";
+        }
+
+        /// <summary>Fill the status panel from the app's state.</summary>
+        void Compose(Panel target, DarkroomViewer viewer, Controls controls, Scanner scanner,
+            float fps, float refresh, float gpuMs)
+        {
+            rows.Clear();
+            string title, footer;
+            bool scanning = scanner != null && scanner.State != Scanner.Phase.Idle;
+            if (scanning)
+            {
+                title = scanner.State == Scanner.Phase.Scanning ? Settings.Say("Scanning", "正在扫描")
+                    : Settings.Say("Preparing the scan", "正在准备扫描");
+                if (scanner.State == Scanner.Phase.Scanning)
+                {
+                    rows.Add(Panel.Row.Text($"{scanner.Photos}", Settings.Say("photos", "张照片"), large: true));
+                    rows.Add(Panel.Row.Bar((float)scanner.Photos / Settings.MaxPhotos));
+                    rows.Add(Panel.Row.Text(Settings.Say("Sent to the server", "已发到服务器"), $"{scanner.Sent}"));
+                    if (scanner.Lost > 0) rows.Add(Panel.Row.Text(Settings.Say("Not sent", "未能发送"), $"{scanner.Lost}", dim: true));
+                    footer = scanner.TooFast ? Settings.Say("Turning too fast: slow down", "转得太快了,慢一点")
+                        : scanner.Full ? Settings.Say("Enough photos: pull the trigger", "照片够了,扣扳机结束")
+                        : Settings.Say("Move slowly around things\nTrigger: finish", "绕着物体慢慢移动\n扳机:结束");
+                }
+                else
+                {
+                    bool sending = scanner.State == Scanner.Phase.Sending;
+                    rows.Add(Panel.Row.Text(sending ? $"{scanner.Sent} / {scanner.Photos}" : ServerStep(scanner.ServerStep),
+                        sending ? Settings.Say("photos sent", "张已发送") : "", large: sending));
+                    rows.Add(Panel.Row.Bar(sending && scanner.Photos > 0 ? (float)scanner.Sent / scanner.Photos : 1f));
+                    footer = Settings.Say("The scene will appear around you\nThumbstick press: give up",
+                        "场景会出现在你周围\n按下摇杆:放弃");
+                }
+            }
+            else
+            {
+                ServerStatus status = viewer != null ? viewer.Status : new ServerStatus();
+                FrameHeader shown = viewer != null ? viewer.LastFrame : null;
+                bool has = viewer != null && viewer.HasScene;
+                var link = viewer != null ? viewer.Connection : DarkroomViewer.Link.Checking;
+                bool connected = link == DarkroomViewer.Link.Ok;
+                title = !has && link == DarkroomViewer.Link.Checking ? Settings.Say("Checking the connection", "正在检查连接")
+                    : !has && !connected ? Settings.Say("No connection", "没有连接")
+                    : !has ? Settings.Say("Ready", "就绪")
+                    : status.state == "training" ? Settings.Say("Training", "正在训练")
+                    : status.state == "done" ? Settings.Say("Trained", "训练完成")
+                    : Settings.Say("Scene", "场景");
+                if (has && shown != null)
+                {
+                    int max = Mathf.Max(status.max_steps, shown.step, 1);
+                    rows.Add(Panel.Row.Text($"{shown.step:N0}", Settings.Say($"of {max:N0} steps", $"/ {max:N0} 步"), large: true));
+                    rows.Add(Panel.Row.Bar((float)shown.step / max));
+                    rows.Add(Panel.Row.Text(Settings.Say("Gaussians", "高斯数量"), $"{shown.gaussians:N0}"));
+                    if (shown.psnr > 0f) rows.Add(Panel.Row.Text("PSNR", $"{shown.psnr:F1} dB"));
+                    string showing = viewer.Table ? Settings.Say("Table top", "桌面全息")
+                        : controls != null && !controls.WantsReconstruction ? Settings.Say("The real room", "真实房间")
+                        : Settings.Say("Reconstruction", "重建结果");
+                    rows.Add(Panel.Row.Text(Settings.Say("Showing", "当前显示"), showing));
+                    if (!connected) rows.Add(Panel.Row.Text(Settings.Say("Server", "服务器"), LinkWords(viewer), dim: true));
+                    footer = Settings.Say("B/Y: real room or reconstruction\nMenu button: menu", "B/Y:真实房间 / 重建\n菜单键:菜单");
+                }
+                else
+                {
+                    if (connected)
+                    {
+                        rows.Add(Panel.Row.Text(Settings.Say("No scene yet", "还没有场景")));
+                        rows.Add(Panel.Row.Text(Settings.Say("Server", "服务器"), LinkWords(viewer)));
+                        footer = Settings.Say("Trigger: scan this place\nMenu button: menu", "扳机:扫描这里\n菜单键:菜单");
+                    }
+                    else
+                    {
+                        // What is wrong in large letters, what to do about it below, and the
+                        // system's own words last, in small print: they can be long.
+                        rows.Add(Panel.Row.Text(LinkWords(viewer), "", large: link != DarkroomViewer.Link.Checking));
+                        footer = LinkAdvice(link);
+                        if (viewer != null && viewer.ConnectionError.Length > 0) footer += "\n" + viewer.ConnectionError;
+                    }
+                }
+            }
+            if (scanner != null && scanner.Note.Length > 0) footer = scanner.Note;
+            if (Settings.Performance)
+            {
+                rows.Add(Panel.Row.Text($"{fps:F0} / {refresh:F0} fps", $"GPU {gpuMs:F1} ms", dim: true));
+                rows.Add(Panel.Row.Text(Settings.Say("Picture size", "画面大小"),
+                    $"{Headset.RenderPercent}% / {Settings.RenderPercent}%", dim: true));
+                SplatCloud cloud = viewer != null ? viewer.Cloud : null;
+                if (cloud != null && cloud.Count > 0)
+                {
+                    rows.Add(Panel.Row.Text(Settings.Say($"{cloud.Drawn:N0} in view", $"视野内 {cloud.Drawn:N0}"),
+                        Settings.Say($"sort {cloud.SortMs:F0} ms", $"排序 {cloud.SortMs:F0} ms"), dim: true));
+                }
+            }
+            target.Show(title, rows, footer);
+        }
+
+        /// <summary>The connection in a few words.</summary>
+        public static string LinkWords(DarkroomViewer viewer)
+        {
+            switch (viewer != null ? viewer.Connection : DarkroomViewer.Link.Checking)
+            {
+                case DarkroomViewer.Link.Ok:
+                    return Settings.Say($"connected, {viewer.RoundTripMs:F0} ms", $"已连接,{viewer.RoundTripMs:F0} 毫秒");
+                case DarkroomViewer.Link.NoNetwork: return Settings.Say("No network", "没有网络");
+                case DarkroomViewer.Link.NoServer: return Settings.Say("Server not reached", "服务器连不上");
+                case DarkroomViewer.Link.Refused: return Settings.Say("Access refused", "访问被拒绝");
+                default: return Settings.Say("Checking...", "检查中…");
+            }
+        }
+
+        static string LinkAdvice(DarkroomViewer.Link link)
+        {
+            switch (link)
+            {
+                case DarkroomViewer.Link.NoNetwork:
+                    return Settings.Say("Connect the headset to Wi-Fi", "请把头显连上 Wi-Fi");
+                case DarkroomViewer.Link.NoServer:
+                    return Settings.Say("The network is up, the server does not answer\nIs it running? Is a VPN needed?",
+                        "网络是通的,但服务器没有回应\n服务器开着吗?需要开 VPN 吗?");
+                case DarkroomViewer.Link.Refused:
+                    return Settings.Say("The server does not accept this app's access token", "服务器不接受这个 app 的访问令牌");
+                default:
+                    return Settings.Say("Asking the server...", "正在询问服务器…");
+            }
+        }
+
+        static string ServerStep(string step)
+        {
+            switch (step)
+            {
+                case "building": return Settings.Say("Working out camera poses", "正在计算相机位姿");
+                case "uploading": return Settings.Say("Copying to the GPU", "正在拷到 GPU");
+                case "starting": return Settings.Say("Loading on the GPU", "GPU 正在加载");
+                case "path": return Settings.Say("Sending the head's path", "正在发送头部轨迹");
+                case "sent": return Settings.Say("Waiting for the server", "等待服务器处理");
+                default: return step.Length > 0 ? step : Settings.Say("Waiting", "等待中");
+            }
         }
     }
 }

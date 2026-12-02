@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Collections.Generic;
+using System.Text;
 using UnityEngine;
 using UnityEngine.XR;
 
@@ -6,16 +8,93 @@ namespace Darkroom
 {
     /// <summary>
     /// How the headset is asked to track and draw: y = 0 on the real floor, so that a scene
-    /// in metres stands where it was scanned, and eye pictures at 0.7 of full resolution, as
-    /// the web viewer draws them (frameBufferScaleFactor in viewer/main.js).
+    /// in metres stands where it was scanned, and eye pictures at a fraction of full
+    /// resolution.
+    ///
+    /// The fraction looks after itself. Drawing Gaussians costs by the pixel, and how many
+    /// pixels they cover grows as a scene trains and as the wearer walks up to things: a
+    /// scene that holds the frame rate at first can fall to a third of it. So when frames
+    /// come late the pictures are made smaller, a step at a time, and when the GPU has time
+    /// to spare they grow again, never past what the settings ask for (0.7 unless changed,
+    /// which is what the web viewer draws at: frameBufferScaleFactor in viewer/main.js).
+    /// A dropped frame is felt at once in a headset; a softer picture is hardly noticed.
     /// </summary>
     public sealed class Headset : MonoBehaviour
     {
-        const float RenderScale = 0.7f;
+        // Percent of full size. Below half the picture is too soft to read the panels.
+        static readonly int[] Ladder = { 50, 60, 70, 85, 100 };
+
+        const float SlowAfter = 1.2f;   // seconds of late frames before stepping down
+        const float SpareAfter = 5f;    // seconds of spare GPU time before stepping up
+        const float RetryAfter = 30f;   // after a step up had to be undone, before trying it again
 
         readonly List<XRDisplaySubsystem> displays = new List<XRDisplaySubsystem>();
         readonly List<XRInputSubsystem> inputs = new List<XRInputSubsystem>();
-        bool scaled, floored;
+        readonly FrameTiming[] timings = new FrameTiming[1];
+        bool floored;
+        int wanted;         // the settings' figure the current choice was made under
+        float slowFor, spareFor, frame = 1f / 72f, heldUntil, settleUntil;
+
+        /// <summary>What the eye pictures are being drawn at now, in percent of full size.</summary>
+        public static int RenderPercent { get; private set; }
+
+        /// <summary>A measurement is running: the picture size is being stepped through.</summary>
+        public static bool Measuring { get; private set; }
+
+        /// <summary>What the last measurement found, a line for each thing tried.</summary>
+        public static string Measured { get; private set; } = "";
+
+        /// <summary>
+        /// Find out what the GPU's time goes on, with the scene and the view as they are:
+        /// draws at three picture sizes, then at one size with half the Gaussians left out,
+        /// a few seconds each, and reports the GPU time of each. If the time follows the
+        /// number of pixels the cost is in filling them; if it follows the number of
+        /// Gaussians and not the pixels, it is in working each one out. Keep the head still.
+        /// </summary>
+        public void Measure()
+        {
+            if (!Measuring) StartCoroutine(MeasureNow());
+        }
+
+        IEnumerator MeasureNow()
+        {
+            SubsystemManager.GetSubsystems(displays);
+            XRDisplaySubsystem display = displays.Find(candidate => candidate.running);
+            var viewer = FindFirstObjectByType<DarkroomViewer>();
+            SplatCloud cloud = viewer != null ? viewer.Cloud : null;
+            if (display == null || cloud == null || cloud.Drawn == 0) yield break;
+            Measuring = true;
+            var found = new StringBuilder();
+            int inView = cloud.Drawn;
+            foreach (var (percent, skip) in new[] { (50, 0f), (70, 0f), (100, 0f), (70, 0.5f) })
+            {
+                display.scaleOfAllRenderTargets = percent / 100f;
+                RenderPercent = percent;
+                cloud.SkipFraction = skip;
+                yield return new WaitForSecondsRealtime(1.5f); // the new size settles
+                float gpu = 0f, frames = 0f, began = Time.unscaledTime;
+                int samples = 0;
+                while (Time.unscaledTime - began < 2.5f)
+                {
+                    FrameTimingManager.CaptureFrameTimings();
+                    if (FrameTimingManager.GetLatestTimings(1, timings) > 0 && timings[0].gpuFrameTime < 1000.0)
+                    {
+                        gpu += (float)timings[0].gpuFrameTime;
+                        samples++;
+                    }
+                    frames++;
+                    yield return null;
+                }
+                string line = $"{percent}%{(skip > 0f ? ", half the Gaussians" : "")}: "
+                    + $"GPU {gpu / Mathf.Max(samples, 1):F1} ms, {frames / 2.5f:F0} fps";
+                found.Append(found.Length > 0 ? "\n" : "").Append(line);
+                Debug.Log($"[darkroom] measured with {inView:N0} Gaussians in view: {line}");
+            }
+            cloud.SkipFraction = 0f;
+            Measured = found.ToString();
+            wanted = 0; // back to what the settings ask for
+            Measuring = false;
+        }
 
         void Awake()
         {
@@ -25,16 +104,7 @@ namespace Darkroom
 
         void Update()
         {
-            if (!scaled)
-            {
-                SubsystemManager.GetSubsystems(displays);
-                foreach (var display in displays)
-                {
-                    if (!display.running) continue;
-                    display.scaleOfAllRenderTargets = RenderScale;
-                    scaled = true;
-                }
-            }
+            Scale();
             if (!floored)
             {
                 SubsystemManager.GetSubsystems(inputs);
@@ -46,6 +116,61 @@ namespace Darkroom
                         + $" (now {input.GetTrackingOriginMode()})");
                 }
             }
+        }
+
+        void Scale()
+        {
+            SubsystemManager.GetSubsystems(displays);
+            XRDisplaySubsystem display = null;
+            foreach (var candidate in displays)
+            {
+                if (candidate.running) display = candidate;
+            }
+            if (display == null || Measuring) return;
+
+            // The settings changed, or this is the start: begin from what they ask for.
+            if (wanted != Settings.RenderPercent)
+            {
+                wanted = Settings.RenderPercent;
+                Apply(display, wanted, "as set");
+                return;
+            }
+            if (!display.TryGetDisplayRefreshRate(out float refresh) || refresh < 30f) refresh = 72f;
+            float budget = 1f / refresh;
+            frame = Mathf.Lerp(frame, Time.unscaledDeltaTime, 0.1f);
+            FrameTimingManager.CaptureFrameTimings();
+            float gpu = FrameTimingManager.GetLatestTimings(1, timings) > 0 ? (float)timings[0].gpuFrameTime / 1000f : 0f;
+            if (Time.unscaledTime < settleUntil) return; // a change of size takes a moment itself
+
+            // Late: frames are taking a good deal longer than the display's interval.
+            slowFor = frame > budget * 1.2f ? slowFor + Time.unscaledDeltaTime : 0f;
+            // Spare: on time, and the GPU done in little over half the interval, so that a
+            // picture half as big again would still be drawn in time.
+            bool spare = frame < budget * 1.08f && gpu > 0f && gpu < budget * 0.55f;
+            spareFor = spare ? spareFor + Time.unscaledDeltaTime : 0f;
+
+            int at = System.Array.IndexOf(Ladder, RenderPercent);
+            if (at < 0) at = System.Array.IndexOf(Ladder, 70);
+            if (slowFor > SlowAfter && at > 0)
+            {
+                // If this undoes a recent step up, do not try that again for a while.
+                heldUntil = Time.unscaledTime + RetryAfter;
+                Apply(display, Ladder[at - 1], $"frames at {frame * 1000f:F0} ms, GPU {gpu * 1000f:F0} ms");
+            }
+            else if (spareFor > SpareAfter && at < Ladder.Length - 1 && Ladder[at + 1] <= wanted
+                     && Time.unscaledTime > heldUntil)
+            {
+                Apply(display, Ladder[at + 1], $"GPU only {gpu * 1000f:F0} ms");
+            }
+        }
+
+        void Apply(XRDisplaySubsystem display, int percent, string why)
+        {
+            display.scaleOfAllRenderTargets = percent / 100f;
+            RenderPercent = percent;
+            slowFor = spareFor = 0f;
+            settleUntil = Time.unscaledTime + 1f;
+            Debug.Log($"[darkroom] eye pictures at {percent}% of full size ({why}; settings allow {wanted}%)");
         }
     }
 }

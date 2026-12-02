@@ -132,6 +132,7 @@ namespace Darkroom
 
         void Receive(byte[] data, int length)
         {
+            Error = ""; // the server is answering
             BytesReceived += length;
             if (pendingLength + length > pending.Length)
             {

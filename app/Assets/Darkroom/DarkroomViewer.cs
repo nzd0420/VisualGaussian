@@ -48,6 +48,49 @@ namespace Darkroom
         /// <summary>The wearer reset everything: whatever else is going on should stop.</summary>
         public event Action WasReset;
 
+        /// <summary>Whether the server can be used, and if not, what is in the way.</summary>
+        public enum Link
+        {
+            Checking,   // no answer yet to the first question
+            NoNetwork,  // the headset is on no network at all
+            NoServer,   // there is a network, but the server does not answer
+            Refused,    // the server answers, and does not accept the access token
+            Ok,
+        }
+
+        /// <summary>
+        /// Known from the status the app asks the server for every two seconds: the first
+        /// answer, or the first failure, settles it at the start, and it follows the link
+        /// from then on. Nothing that needs the server should start unless this is Ok.
+        /// </summary>
+        public Link Connection { get; private set; } = Link.Checking;
+
+        /// <summary>The failure as the system worded it, for the small print.</summary>
+        public string ConnectionError { get; private set; } = "";
+
+        /// <summary>How long the server last took to answer, in milliseconds.</summary>
+        public float RoundTripMs { get; private set; }
+
+        float askedAt;
+
+        /// <summary>Ask the server again now, not at the next two seconds.</summary>
+        public void CheckConnection()
+        {
+            statusAt = 0f;
+            if (Connection != Link.Ok) Connection = Link.Checking;
+        }
+
+        void Settle(Link link, string error)
+        {
+            if (link != Connection || error != ConnectionError)
+            {
+                Debug.Log($"[darkroom] connection: {link}" + (error.Length > 0 ? $" ({error})" : "")
+                    + (link == Link.Ok ? $", answered in {RoundTripMs:F0} ms" : ""));
+            }
+            Connection = link;
+            ConnectionError = error;
+        }
+
         public FrameHeader LastFrame { get; private set; }
         public ServerStatus Status { get; private set; } = new ServerStatus();
         public SplatCloud Cloud => cloud;
@@ -154,8 +197,34 @@ namespace Darkroom
             SendLog();
             cloud.ToWorld = table ? TableToWorld() : roomToWorld;
             Transform eye = Eye;
-            cloud.Sort(eye.position, eye.forward);
+            cloud.Sort(eye.position, eye.rotation, Seen(Camera.main));
             cloud.Draw(gameObject.layer);
+        }
+
+        /// <summary>
+        /// The edges of what a camera sees, both eyes together, as tangents of the angles
+        /// from straight ahead: left, right, down, up. Zero if there is no camera.
+        /// </summary>
+        static Vector4 Seen(Camera camera)
+        {
+            if (camera == null) return Vector4.zero;
+            var edges = new Vector4(float.MaxValue, float.MinValue, float.MaxValue, float.MinValue);
+            void Widen(Matrix4x4 p)
+            {
+                // A point at tangent t from straight ahead lands at p00 * t - p02 across the
+                // picture, which runs from -1 to 1; the same downwards with p11 and p12.
+                edges.x = Mathf.Min(edges.x, (-1f + p.m02) / p.m00);
+                edges.y = Mathf.Max(edges.y, (1f + p.m02) / p.m00);
+                edges.z = Mathf.Min(edges.z, (-1f + p.m12) / p.m11);
+                edges.w = Mathf.Max(edges.w, (1f + p.m12) / p.m11);
+            }
+            if (camera.stereoEnabled)
+            {
+                Widen(camera.GetStereoProjectionMatrix(Camera.StereoscopicEye.Left));
+                Widen(camera.GetStereoProjectionMatrix(Camera.StereoscopicEye.Right));
+            }
+            else Widen(camera.projectionMatrix);
+            return edges;
         }
 
         /// <summary>The scene shrunk to a table top: its middle at the anchor, upright.</summary>
@@ -211,6 +280,20 @@ namespace Darkroom
                     Status = ServerStatus.Parse(json);
                     if (ServerStatus.TryToWorld(json, out var toWorld)) roomToWorld = toWorld;
                     ServerStatus.TryBounds(json, ref sceneCentre, ref sceneRadius);
+                    RoundTripMs = (Time.realtimeSinceStartup - askedAt) * 1000f;
+                    Settle(Link.Ok, "");
+                }
+                else
+                {
+                    // Which of the three it is decides what the wearer is told to do.
+                    long code = statusRequest.responseCode;
+                    string error = (code > 0 ? code + " " : "") + statusRequest.error;
+                    if (Application.internetReachability == NetworkReachability.NotReachable)
+                    {
+                        Settle(Link.NoNetwork, error);
+                    }
+                    else if (code == 401 || code == 403) Settle(Link.Refused, error);
+                    else Settle(Link.NoServer, error);
                 }
                 statusRequest.Dispose();
                 statusRequest = null;
@@ -218,8 +301,10 @@ namespace Darkroom
             if (statusRequest == null && Time.realtimeSinceStartup >= statusAt)
             {
                 statusAt = Time.realtimeSinceStartup + 2f;
+                askedAt = Time.realtimeSinceStartup;
                 statusRequest = stream.Request("/api/status");
                 statusRequest.downloadHandler = new DownloadHandlerBuffer();
+                statusRequest.timeout = 10; // seconds: a link that hangs counts as no answer
                 statusRequest.SendWebRequest();
             }
         }

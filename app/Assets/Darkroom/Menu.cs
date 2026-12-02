@@ -1,0 +1,304 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Darkroom
+{
+    /// <summary>
+    /// The menu, the settings, and the questions the app asks before it ends something, all
+    /// on one panel. The menu button on the left controller opens it in front of the wearer
+    /// and closes it. While it is open the right controller points a line at it, the row
+    /// under the line lights up, and the trigger picks that row; the thumbstick moves the
+    /// highlight too, for a controller whose aim cannot be read. Everything on the buttons
+    /// is here as well, so nobody has to remember which is which.
+    ///
+    /// A question (`Ask`) is how a task is kept from being cut short by a stray press:
+    /// finishing a scan, giving one up, starting over a scene, resetting, leaving. It opens
+    /// with "cancel" under the highlight, so a second stray pull of the trigger cancels; A
+    /// confirms and B cancels without pointing; and unanswered it goes away as a no.
+    /// </summary>
+    public sealed class Menu : MonoBehaviour
+    {
+        const float Distance = 0.75f;    // from the eyes, where it opens
+        const float AskSeconds = 12f;    // an unanswered question is a no
+
+        enum Page { Main, Settings, Question }
+
+        [SerializeField] Panel panel;
+        [SerializeField] DarkroomViewer viewer;
+        [SerializeField] Controls controls;
+        [SerializeField] Scanner scanner;
+        [SerializeField] Transform head, pointer;
+        [SerializeField] LineRenderer line;
+
+        static Menu instance;
+
+        readonly List<Panel.Row> rows = new List<Panel.Row>();
+        readonly List<Action> actions = new List<Action>();
+        InputAction menuButton, pick, stick, yesButton, noButton;
+        Page page;
+        int highlighted = -1;
+        float stickAt, askUntil;
+        string askTitle = "", askDetail = "";
+        Action askYes;
+
+        /// <summary>The panel is open: the trigger and the buttons belong to it.</summary>
+        public static bool IsOpen { get; private set; }
+
+        /// <summary>
+        /// The panel is open, or closed only this instant: the press that closed it is still
+        /// being handed round, and must not also be taken as a button of the app's.
+        /// </summary>
+        public static bool HasInput => IsOpen || Time.unscaledTime - closedAt < 0.4f;
+
+        static float closedAt = -10f;
+
+        /// <summary>
+        /// Ask the wearer before doing something that ends a task. `yes` runs only if they
+        /// confirm. With no menu in the scene (the editor) it just runs.
+        /// </summary>
+        public static void Ask(string title, string detail, Action yes)
+        {
+            if (instance == null)
+            {
+                yes();
+                return;
+            }
+            instance.Question(title, detail, yes);
+        }
+
+        void OnEnable()
+        {
+            instance = this;
+            menuButton = Button("<XRController>{LeftHand}/menu", Toggle);
+            menuButton.AddBinding("<XRController>{LeftHand}/menuButton");
+            pick = Button("<XRController>/triggerPressed", Pick);
+            yesButton = Button("<XRController>/primaryButton", () => Answer(true));
+            noButton = Button("<XRController>/secondaryButton", () => Answer(false));
+            stick = new InputAction("highlight", InputActionType.Value, "<XRController>/thumbstick");
+            stick.Enable();
+            Close();
+        }
+
+        static InputAction Button(string control, Action pressed)
+        {
+            var action = new InputAction(control, InputActionType.Button, control);
+            action.performed += _ => pressed();
+            action.Enable();
+            return action;
+        }
+
+        void OnDisable()
+        {
+            menuButton?.Dispose();
+            pick?.Dispose();
+            yesButton?.Dispose();
+            noButton?.Dispose();
+            stick?.Dispose();
+            IsOpen = false;
+            if (instance == this) instance = null;
+        }
+
+        void Toggle()
+        {
+            if (IsOpen) Close();
+            else Open(Page.Main);
+        }
+
+        void Open(Page which)
+        {
+            page = which;
+            highlighted = -1;
+            if (!IsOpen && head != null)
+            {
+                // Where the wearer is looking, upright, a little below eye level.
+                Vector3 ahead = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+                ahead = ahead.sqrMagnitude > 1e-4f ? ahead.normalized : Vector3.forward;
+                transform.position = head.position + ahead * Distance + Vector3.down * 0.08f;
+                transform.rotation = Quaternion.LookRotation(ahead, Vector3.up);
+            }
+            IsOpen = true;
+            panel.gameObject.SetActive(true);
+        }
+
+        void Close()
+        {
+            if (IsOpen) closedAt = Time.unscaledTime;
+            IsOpen = false;
+            askYes = null;
+            if (panel != null) panel.gameObject.SetActive(false);
+            if (line != null) line.enabled = false;
+        }
+
+        void Question(string title, string detail, Action yes)
+        {
+            askTitle = title;
+            askDetail = detail;
+            askYes = yes;
+            askUntil = Time.unscaledTime + AskSeconds;
+            Open(Page.Question);
+            highlighted = 0; // "cancel": what a second stray pull of the trigger picks
+            Debug.Log($"[darkroom] asked: {title}");
+        }
+
+        // A and B answer a question outright; they do nothing on the other pages.
+        void Answer(bool yes)
+        {
+            if (!IsOpen || page != Page.Question) return;
+            Action confirmed = yes ? askYes : null;
+            Debug.Log($"[darkroom] answered {(yes ? "yes" : "no")}: {askTitle}");
+            Close();
+            confirmed?.Invoke();
+        }
+
+        void Update()
+        {
+            if (!IsOpen) return;
+            if (page == Page.Question && Time.unscaledTime > askUntil)
+            {
+                Debug.Log($"[darkroom] not answered, taken as no: {askTitle}");
+                Close();
+                return;
+            }
+            Compose();
+            Point();
+        }
+
+        // Which row the pointer or the thumbstick is on.
+        void Point()
+        {
+            int under = -1;
+            Vector3 end = Vector3.zero;
+            bool aimed = pointer != null && pointer.gameObject.activeInHierarchy
+                && UnityEngine.InputSystem.XR.XRController.rightHand != null;
+            if (aimed)
+            {
+                var ray = new Ray(pointer.position, pointer.forward);
+                under = panel.RowAt(ray, out Vector3 hit, out bool onPanel);
+                end = onPanel ? hit : ray.origin + ray.direction * 1.5f;
+            }
+            if (line != null)
+            {
+                line.enabled = aimed;
+                if (aimed)
+                {
+                    line.SetPosition(0, pointer.position);
+                    line.SetPosition(1, end);
+                }
+            }
+            if (under >= 0)
+            {
+                highlighted = under;
+                return;
+            }
+            // The thumbstick: one push, one row.
+            float push = stick.ReadValue<Vector2>().y;
+            if (Mathf.Abs(push) < 0.6f)
+            {
+                stickAt = 0f;
+                return;
+            }
+            if (Time.unscaledTime < stickAt) return;
+            stickAt = Time.unscaledTime + 0.35f;
+            int step = push > 0f ? -1 : 1, at = highlighted;
+            for (int tried = 0; tried < rows.Count; tried++)
+            {
+                at = (at + step + rows.Count) % rows.Count;
+                if (rows[at].button && !rows[at].dim)
+                {
+                    highlighted = at;
+                    break;
+                }
+            }
+        }
+
+        void Pick()
+        {
+            if (!IsOpen || highlighted < 0 || highlighted >= actions.Count) return;
+            Action chosen = actions[highlighted];
+            if (chosen == null) return;
+            Debug.Log($"[darkroom] menu: {rows[highlighted].label} {rows[highlighted].value}");
+            chosen();
+        }
+
+        void Add(string label, string value, Action action, bool dim = false)
+        {
+            rows.Add(Panel.Row.Button(label, value, rows.Count == highlighted && !dim, dim));
+            actions.Add(dim ? null : action);
+        }
+
+        void Compose()
+        {
+            rows.Clear();
+            actions.Clear();
+            string on = Settings.Say("on", "开"), off = Settings.Say("off", "关");
+            if (page == Page.Question)
+            {
+                int left = Mathf.CeilToInt(askUntil - Time.unscaledTime);
+                Add(Settings.Say("Cancel", "取消"), "B", () => Answer(false));
+                Add(Settings.Say("Confirm", "确认"), "A", () => Answer(true));
+                panel.Show(askTitle, rows, askDetail + "\n"
+                    + Settings.Say($"No answer in {left} s is a no", $"{left} 秒内不回答视为取消"));
+                return;
+            }
+            if (page == Page.Settings)
+            {
+                Add(Settings.Say("Training steps", "训练步数"), $"{Settings.Steps:N0}",
+                    () => Settings.Steps = Settings.Next(Settings.Steps, Settings.StepChoices));
+                Add(Settings.Say("Gaussians at most", "高斯上限"), $"{Settings.Cap:N0}",
+                    () => Settings.Cap = Settings.Next(Settings.Cap, Settings.CapChoices));
+                Add(Settings.Say("Photos in a scan", "每次扫描的照片"), $"{Settings.MaxPhotos}",
+                    () => Settings.MaxPhotos = Settings.Next(Settings.MaxPhotos, Settings.PhotoChoices));
+                Add(Settings.Say("Sharpness, at most", "画面清晰度上限"), $"{Settings.RenderPercent}%",
+                    () => Settings.RenderPercent = Settings.Next(Settings.RenderPercent, Settings.RenderChoices));
+                Add(Settings.Say("Frame rate and timings", "帧率和耗时"), Settings.Performance ? on : off,
+                    () => Settings.Performance = !Settings.Performance);
+                Add(Settings.Say("Language", "语言"), Settings.Chinese ? "中文" : "English",
+                    () => Settings.Chinese = !Settings.Chinese);
+                bool can = viewer != null && viewer.HasScene && !Headset.Measuring;
+                Add(Settings.Say("Measure the drawing cost", "测量绘制开销"),
+                    Headset.Measuring ? Settings.Say("measuring...", "测量中…") : Settings.Say("15 s, keep still", "15 秒,请保持不动"),
+                    () => FindFirstObjectByType<Headset>()?.Measure(), dim: !can);
+                Add(Settings.Say("Back", "返回"), "", () => Open(Page.Main));
+                panel.Show(Settings.Say("Settings", "设置"), rows, Headset.Measured.Length > 0 ? Headset.Measured
+                    : Settings.Say("Steps, Gaussians and photos apply to the next scan\nSharpness drops by itself to keep the frame rate",
+                        "步数、高斯上限和照片数在下一次扫描生效\n为保持帧率,清晰度会自动降低"));
+                return;
+            }
+            Scanner.Phase phase = scanner != null ? scanner.State : Scanner.Phase.Idle;
+            bool has = viewer != null && viewer.HasScene;
+            bool table = viewer != null && viewer.Table;
+            if (phase == Scanner.Phase.Scanning)
+            {
+                // Picked by pointing, which nobody does by accident: no question asked.
+                Add(Settings.Say("Finish the scan", "结束扫描"),
+                    Settings.Say($"{scanner.Photos} photos", $"{scanner.Photos} 张"),
+                    () => { Close(); scanner.FinishNow(); });
+            }
+            else
+            {
+                bool ready = phase == Scanner.Phase.Idle && viewer != null && viewer.Connection == DarkroomViewer.Link.Ok;
+                Add(Settings.Say("Scan this place", "扫描这里"),
+                    ready || phase != Scanner.Phase.Idle ? "" : Settings.Say("no connection", "未连接"),
+                    () => { Close(); scanner.Request(); }, dim: !ready);
+            }
+            bool wantsScene = controls != null && controls.WantsReconstruction;
+            Add(wantsScene ? Settings.Say("Show the real room", "显示真实房间") : Settings.Say("Show the reconstruction", "显示重建结果"),
+                "", () => controls.ToggleView(), dim: !has || table);
+            Add(Settings.Say("Table-top hologram", "桌面全息"), table ? on : off, () => controls.ToggleTable(), dim: !has);
+            Add(Settings.Say("Reset", "重置"), "", () => controls.RequestReset(), dim: !controls.SomethingToLose);
+            Add(Settings.Say("Connection", "连接"), Hud.LinkWords(viewer), () => viewer.CheckConnection());
+            Add(Settings.Say("Settings", "设置"), ">", () => Open(Page.Settings));
+            Add(Settings.Say("Leave Darkroom", "退出 Darkroom"), "", () => Question(
+                Settings.Say("Leave Darkroom?", "退出 Darkroom?"),
+                controls.SomethingToLose
+                    ? Settings.Say("What is being scanned, sent or shown here is given up.", "正在扫描、发送或显示的内容都会放弃。")
+                    : Settings.Say("The app closes.", "应用将关闭。"),
+                Application.Quit));
+            Add(Settings.Say("Close this menu", "关闭菜单"), "", Close);
+            panel.Show("Darkroom", rows, Settings.Say("Point and pull the trigger\nMenu button: close",
+                "指向并扣扳机选择\n菜单键:关闭"));
+        }
+    }
+}

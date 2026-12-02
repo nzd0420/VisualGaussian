@@ -132,10 +132,17 @@ namespace Darkroom.EditorTools
             bool finished = placed && last != null && last.step >= maxSteps;
             if (finished || now - began > 240.0)
             {
-                Capture("final_front", 0f);
+                Color32[] front = Capture("final_front", 0f);
                 Capture("final_side", 90f);
+                // The same frame drawn the long way, with every Gaussian sent to the GPU:
+                // leaving out those out of view may not change a single pixel.
+                int inView = cloud.Drawn;
+                Color32[] uncut = Capture("final_front_all", 0f, cull: false);
+                int unculled = cloud.Drawn;
                 File.WriteAllText(Path.Combine(outFolder, "capture.json"),
                     "{" + $"\"finished\": {(finished ? "true" : "false")}, \"frames\": {frames},"
+                    + $" \"in_view\": {inView}, \"not_culled\": {unculled},"
+                    + $" \"culling_changed_pixels\": {Differing(front, uncut)},"
                     + $" \"megabytes\": {stream.BytesReceived / 1e6:F2},"
                     + $" \"seconds\": {lastFrameAt - firstFrameAt:F1},"
                     + $" \"last_step\": {last?.step ?? -1}, \"gaussians\": {cloud.Count},"
@@ -147,12 +154,24 @@ namespace Darkroom.EditorTools
             }
         }
 
-        /// <summary>A picture from (0, 1.6, 0), turned `yaw` degrees to the right.</summary>
-        static void Capture(string name, float yaw)
+        static int Differing(Color32[] a, Color32[] b)
+        {
+            int count = 0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i].r != b[i].r || a[i].g != b[i].g || a[i].b != b[i].b) count++;
+            }
+            return count;
+        }
+
+        /// <summary>A picture from (0, 1.6, 0), turned `yaw` degrees to the right. With
+        /// `cull`, the Gaussians out of view are left out, as on the headset.</summary>
+        static Color32[] Capture(string name, float yaw, bool cull = true)
         {
             var position = new Vector3(0f, 1.6f, 0f);
             var rotation = Quaternion.Euler(0f, yaw, 0f);
-            cloud.Sort(position, rotation * Vector3.forward, wait: true);
+            float edge = Mathf.Tan(FieldOfView * 0.5f * Mathf.Deg2Rad);
+            cloud.Sort(position, rotation, cull ? new Vector4(-edge, edge, -edge, edge) : Vector4.zero, wait: true);
 
             // Unity's view space looks along -z, hence the flip after the camera's inverse.
             var view = Matrix4x4.Scale(new Vector3(1f, 1f, -1f))
@@ -177,9 +196,11 @@ namespace Darkroom.EditorTools
             RenderTexture.active = previous;
             RenderTexture.ReleaseTemporary(target);
             File.WriteAllBytes(Path.Combine(outFolder, name + ".png"), picture.EncodeToPNG());
+            Color32[] pixels = picture.GetPixels32();
             UnityEngine.Object.DestroyImmediate(picture);
             Debug.Log($"[capture] {name}.png: step {last?.step}, {cloud.Drawn} of {cloud.Count} drawn,"
                 + $" sorted in {cloud.SortMs:F2} ms");
+            return pixels;
         }
 
         static void Finish(int code)
