@@ -212,6 +212,48 @@ the same network can open the page too, including the photos of a scan.
 `python scripts/run_local.py --usb` serves plain `http://localhost:8090` instead, for
 `adb reverse tcp:8090 tcp:8090` over a cable.
 
+### On one computer, always on, from any network
+
+That computer can also take the cloud instance's place: left running, with the headset
+reaching it on any Wi-Fi at one fixed HTTPS address. [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
+publishes a local port at `https://<computer name>.<tailnet>.ts.net`, with a certificate
+the Quest browser trusts. Install Tailscale, sign in, and start the servers as on a cloud
+instance (see the next section):
+
+```bash
+python scripts/run_local.py --public      # plain HTTP on port 6006, token required
+```
+
+```bash
+tailscale funnel --bg 6006
+```
+
+The first time, `tailscale funnel` prints a link that turns Funnel on for your tailnet;
+`tailscale funnel status` then shows the address, which stays the same across restarts.
+In Tailscale's settings, turn on Run unattended, so that it stays connected with no one
+signed in to the app. As on a cloud instance, every request must carry the access token
+(`ACCESS_TOKEN` in `scripts/local.env`, made on the first run). When Windows asks whether
+Python may accept connections, cancel: Funnel reaches the port from this computer, and the
+local network does not need to.
+
+To keep it serving, set the power options never to sleep when plugged in and to do
+nothing when the lid is closed, then, with the darkroom environment's `python.exe`:
+
+```bash
+python scripts/always_on.py install
+```
+
+This puts a file in your Startup folder that starts `scripts/always_on.py run`, minimized,
+at every login. It ends whatever an earlier run left on ports 6006 and 8765, starts
+`run_local.py --public`, checks both ports every 30 seconds, and starts it all again after
+three failed checks in a row or as soon as it exits. While it runs, Windows does not go to
+sleep when idle. Its log is `logs/always_on.log`; `python scripts/always_on.py uninstall`
+removes it. It runs only while you are signed in: after a restart, sign in once.
+
+On the RTX 4060 Laptop GPU, `synthetic_scan.py` through the Funnel address (40 photos,
+1500 steps) trained at 42 steps a second in about 0.6 GB of GPU memory, to 15.4 dB on the
+held-out views; all 76 frames arrived as they were made, a median 0.44 s apart.
+
 ### On a cloud GPU instance, open to the internet
 
 The same two servers, on a rented GPU instance whose provider publishes one of its ports
@@ -298,6 +340,7 @@ scripts/                what runs on the computer in between
   quest_cameras.json    lens calibration of our Quest 3
   deploy.sh, tunnel.sh  start the server on the GPU machine; forward its port
   run_local.py          run the training server and the viewer together, on one computer
+  always_on.py          keep run_local.py --public running on Windows: at login, after a crash
   deploy_cloud.sh       copy the project to a cloud GPU instance and start it there, public
   setup_cloud.sh        (run on that instance) build its Python environment
   synthetic_scan.py     send a ray-traced scan to a running server: a check with no headset

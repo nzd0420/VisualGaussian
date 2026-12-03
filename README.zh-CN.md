@@ -146,6 +146,30 @@ python scripts/run_local.py      # 打印 https://<这台电脑的地址>:8090
 
 启动两个服务。页面以 HTTPS 在局域网里提供,证书是自签名的,第一次运行时生成,存在 `certs/`。头显连同一个 Wi-Fi,在 Quest 浏览器里打开打印出来的地址,第一次点过证书警告(高级 → 继续前往),之后就是安全页面:WebXR 和透视相机都能用,不需要数据线。Windows 会询问是否允许 Python 接受连接,请允许。同一网络里的其他人也能打开这个页面,包括扫描的照片。`python scripts/run_local.py --usb` 则只提供 `http://localhost:8090`,用于数据线加 `adb reverse tcp:8090 tcp:8090`。
 
+### 只用一台电脑,常开,任何网络都能访问
+
+这台电脑也可以代替云实例:一直开着,头显在任何 Wi-Fi 下都通过同一个固定的 HTTPS 地址访问它。[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) 把本机的一个端口发布成 `https://<电脑名>.<tailnet>.ts.net`,证书是 Quest 浏览器信任的。安装 Tailscale 并登录,然后像在云实例上一样启动两个服务(见下一节):
+
+```bash
+python scripts/run_local.py --public      # 在 6006 端口提供普通 HTTP,要求令牌
+```
+
+```bash
+tailscale funnel --bg 6006
+```
+
+第一次运行时 `tailscale funnel` 会打印一个链接,用来为你的 tailnet 启用 Funnel;之后 `tailscale funnel status` 会显示地址,重启后不变。在 Tailscale 的设置里打开 Run unattended,这样即使没有人登录这个 app,它也保持连接。和云实例一样,每个请求都必须带访问令牌(`scripts/local.env` 里的 `ACCESS_TOKEN`,第一次运行时生成)。Windows 询问是否允许 Python 接受连接时点取消:Funnel 从本机访问这个端口,局域网不需要访问。
+
+要让它一直在线,先在电源选项里设置接通电源时从不睡眠、合上盖子时不采取任何操作,再用 darkroom 环境的 `python.exe` 运行:
+
+```bash
+python scripts/always_on.py install
+```
+
+它在你的"启动"文件夹里放一个文件,每次登录后最小化启动 `scripts/always_on.py run`。它先结束之前的运行留在 6006 和 8765 端口上的进程,启动 `run_local.py --public`,每 30 秒检查一次这两个端口,连续三次不通或者进程一退出,就全部重新启动。它运行期间 Windows 不会因空闲而睡眠。日志在 `logs/always_on.log`;`python scripts/always_on.py uninstall` 删除它。它只在你登录后运行:重启后要登录一次。
+
+在 RTX 4060 笔记本显卡上,经 Funnel 地址运行 `synthetic_scan.py`(40 张照片,1500 步):每秒训练 42 步,显存约 0.6 GB,留出视角 PSNR 15.4 dB;76 帧边生成边到达,间隔中位数 0.44 秒。
+
 ### 放在云 GPU 实例上,对公网开放
 
 还是这两个服务,跑在租来的 GPU 实例上,由服务商把实例的一个端口发布成 HTTPS 地址(AutoDL 是 6006 端口,在"自定义服务"里):
@@ -211,6 +235,7 @@ scripts/                运行在中间那台电脑上的部分
   quest_cameras.json    我们那台 Quest 3 的镜头标定
   deploy.sh, tunnel.sh  在 GPU 机器上启动服务;转发它的端口
   run_local.py          在同一台电脑上同时启动训练服务器和观看端
+  always_on.py          在 Windows 上让 run_local.py --public 一直运行:登录时启动,崩溃后重启
   deploy_cloud.sh       把项目拷到云 GPU 实例并在那里以公网模式启动
   setup_cloud.sh        (在实例上运行)建立它的 Python 环境
   synthetic_scan.py     向运行中的服务器发送一次光线追踪合成的扫描:不用头显的自检
