@@ -9,14 +9,16 @@ namespace Darkroom
     /// The menu, the settings, and the questions the app asks before it ends something, all
     /// on one panel. The menu button on the left controller opens it in front of the wearer
     /// and closes it. While it is open the right controller points a line at it, the row
-    /// under the line lights up, and the trigger picks that row; the thumbstick moves the
-    /// highlight too, for a controller whose aim cannot be read. Everything on the buttons
-    /// is here as well, so nobody has to remember which is which.
+    /// under the line lights up, and the trigger picks that row. With the line off every
+    /// row the trigger picks nothing. Only when a controller's aim cannot be read does the
+    /// thumbstick move the highlight instead. Everything on the buttons is here as well,
+    /// so nobody has to remember which is which.
     ///
     /// A question (`Ask`) is how a task is kept from being cut short by a stray press:
-    /// finishing a scan, giving one up, starting over a scene, resetting, leaving. It opens
-    /// with "cancel" under the highlight, so a second stray pull of the trigger cancels; A
-    /// confirms and B cancels without pointing; and unanswered it goes away as a no.
+    /// finishing a scan, giving one up, starting over a scene, resetting, leaving. It is
+    /// answered the same way and no other: point at "confirm" or "cancel" and pull the
+    /// trigger. No button answers it, so nothing pressed without looking can. Unanswered,
+    /// it goes away as a no.
     /// </summary>
     public sealed class Menu : MonoBehaviour
     {
@@ -37,7 +39,7 @@ namespace Darkroom
 
         readonly List<Panel.Row> rows = new List<Panel.Row>();
         readonly List<Action> actions = new List<Action>();
-        InputAction menuButton, pick, stick, yesButton, noButton;
+        InputAction menuButton, pick, stick;
         Page page;
         int highlighted = -1;
         float stickAt, askUntil, openedAt;
@@ -75,8 +77,6 @@ namespace Darkroom
             menuButton = Button("<XRController>{LeftHand}/menu", Toggle);
             menuButton.AddBinding("<XRController>{LeftHand}/menuButton");
             pick = Button("<XRController>/triggerPressed", Pick);
-            yesButton = Button("<XRController>/primaryButton", () => Answer(true));
-            noButton = Button("<XRController>/secondaryButton", () => Answer(false));
             stick = new InputAction("highlight", InputActionType.Value, "<XRController>/thumbstick");
             stick.Enable();
             Close();
@@ -94,8 +94,6 @@ namespace Darkroom
         {
             menuButton?.Dispose();
             pick?.Dispose();
-            yesButton?.Dispose();
-            noButton?.Dispose();
             stick?.Dispose();
             IsOpen = false;
             if (instance == this) instance = null;
@@ -139,12 +137,10 @@ namespace Darkroom
             askDetail = detail;
             askYes = yes;
             askUntil = Time.unscaledTime + AskSeconds;
-            Open(Page.Question);
-            highlighted = 0; // "cancel": what a second stray pull of the trigger picks
+            Open(Page.Question); // with nothing under the highlight: an answer has to be pointed at
             Debug.Log($"[darkroom] asked: {title}");
         }
 
-        // A and B answer a question outright; they do nothing on the other pages.
         void Answer(bool yes)
         {
             if (!IsOpen || page != Page.Question) return;
@@ -189,12 +185,12 @@ namespace Darkroom
                     line.SetPosition(1, end);
                 }
             }
-            if (under >= 0)
+            if (aimed)
             {
-                highlighted = under;
+                highlighted = under; // none, with the line off the rows
                 return;
             }
-            // The thumbstick: one push, one row.
+            // No aim to go by: the thumbstick, one push, one row.
             float push = stick.ReadValue<Vector2>().y;
             if (Mathf.Abs(push) < 0.6f)
             {
@@ -218,8 +214,8 @@ namespace Darkroom
         void Pick()
         {
             // The pull of the trigger that made the scanner ask its question reaches this
-            // too, in whichever order the two were set up, and "cancel" is under the
-            // highlight: taken as a pick it would answer the question before it is seen.
+            // too, in whichever order the two were set up. Were the line resting where a
+            // row then appears, that pull would answer the question before it is seen.
             if (Time.unscaledTime - openedAt < DeafSeconds) return;
             if (!IsOpen || highlighted < 0 || highlighted >= actions.Count) return;
             Action chosen = actions[highlighted];
@@ -242,10 +238,11 @@ namespace Darkroom
             if (page == Page.Question)
             {
                 int left = Mathf.CeilToInt(askUntil - Time.unscaledTime);
-                Add(Settings.Say("Cancel", "取消"), "B", () => Answer(false));
-                Add(Settings.Say("Confirm", "确认"), "A", () => Answer(true));
+                Add(Settings.Say("Cancel", "取消"), "", () => Answer(false));
+                Add(Settings.Say("Confirm", "确认"), "", () => Answer(true));
                 panel.Show(askTitle, rows, askDetail + "\n"
-                    + Settings.Say($"No answer in {left} s is a no", $"{left} 秒内不回答视为取消"));
+                    + Settings.Say($"Point and pull the trigger\nNo answer in {left} s is a no",
+                        $"指向并扣扳机选择\n{left} 秒内不回答视为取消"));
                 return;
             }
             if (page == Page.Settings)

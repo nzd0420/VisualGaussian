@@ -7,8 +7,10 @@ namespace Darkroom
     /// The controller buttons, and what the wearer sees: the real room or the reconstruction.
     ///
     ///   B / Y              the real room, or the reconstruction, with a fade through black
-    ///   A / X              room scale, or a hologram on a table top
     ///   thumbstick press   reset: stop training and forget the scene
+    ///
+    /// The hologram on a table top is on the menu only: on A it was switched by accident,
+    /// and the whole scene shrank away from round the wearer.
     ///
     /// At room scale the two are never shown one over the other, as in the web viewer: going
     /// to the reconstruction, the room first goes black, then the Gaussians appear; coming
@@ -23,7 +25,7 @@ namespace Darkroom
         [SerializeField] DarkroomViewer viewer;
         [SerializeField] Renderer backdrop;
 
-        InputAction viewButton, tableButton, resetButton;
+        InputAction viewButton, resetButton;
         MaterialPropertyBlock block;
         float target, at; // 0: the real room; 1: the reconstruction
         bool hadScene;
@@ -36,7 +38,6 @@ namespace Darkroom
             block = new MaterialPropertyBlock();
             // While the menu is open the buttons are left alone: it has all of this on it.
             viewButton = Button("view", "secondaryButton", () => { if (!Menu.HasInput) ToggleView(); });
-            tableButton = Button("table", "primaryButton", () => { if (!Menu.HasInput) ToggleTable(); });
             resetButton = Button("reset", "thumbstickClicked", () => { if (!Menu.HasInput) RequestReset(); });
             scanner = GetComponent<Scanner>();
         }
@@ -94,7 +95,6 @@ namespace Darkroom
         void OnDisable()
         {
             viewButton?.Dispose();
-            tableButton?.Dispose();
             resetButton?.Dispose();
         }
 

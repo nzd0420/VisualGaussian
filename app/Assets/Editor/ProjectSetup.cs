@@ -43,6 +43,11 @@ namespace Darkroom.EditorTools
             // Gaussians are trained and blended as sRGB values, which is what Gamma keeps.
             PlayerSettings.colorSpace = ColorSpace.Gamma;
             PlayerSettings.enableFrameTimingStats = true;
+            // No "Made with Unity" screen. It is drawn before the scene is there, so before
+            // passthrough is, and for as long as it stays the headset shows the boundary:
+            // hiding it is only granted while passthrough is on screen (Headset.cs).
+            PlayerSettings.SplashScreen.show = false;
+            PlayerSettings.SplashScreen.showUnityLogo = false;
 
             // OpenXR as the headset runtime, with Meta's Quest support.
             if (!EditorBuildSettings.TryGetConfigObject(XRGeneralSettings.k_SettingsKey,
@@ -91,6 +96,9 @@ namespace Darkroom.EditorTools
             // Pictures from the passthrough cameras, for scanning.
             var cameraFeature = openXr.GetFeature<UnityEngine.XR.OpenXR.Features.Meta.ARCameraFeature>();
             cameraFeature.cameraImageSupportEnabled = true;
+            // The headset's own loading screen, before the app's first frame, over the room
+            // as well, so that there is no closed-in moment on the way in.
+            cameraFeature.passthroughPreSplashScreen = true;
             EditorUtility.SetDirty(cameraFeature);
             openXr.renderMode = OpenXRSettings.RenderMode.SinglePassInstanced;
             EditorUtility.SetDirty(openXr);

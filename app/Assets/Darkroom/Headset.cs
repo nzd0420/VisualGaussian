@@ -118,11 +118,15 @@ namespace Darkroom
             var feature = settings != null ? settings.GetFeature<BoundaryVisibilityFeature>() : null;
             if (feature == null || !feature.enabled) return;
             bool hidden = feature.currentVisibility == XrBoundaryVisibility.VisibilitySuppressed;
+            // While it is not hidden, ask ten times a second: on the way in the headset
+            // says no until passthrough is on screen, and the boundary can show for as
+            // long as the next asking is put off.
+            if (!hidden) boundaryAt = Time.unscaledTime + 0.1f;
             // 0 is "asked"; the headset then says through currentVisibility when it is done.
             int said = hidden ? -1 : (int)feature.TryRequestBoundaryVisibility(XrBoundaryVisibility.VisibilitySuppressed);
             if (said == boundarySaid) return;
             boundarySaid = said;
-            Debug.Log(hidden ? "[darkroom] boundary: hidden"
+            Debug.Log(hidden ? $"[darkroom] boundary: hidden, {Time.realtimeSinceStartup:F1} s after the start"
                 : $"[darkroom] boundary: asked to hide it, the headset answered {said}"
                     + (said == BoundaryVisibilityFeature.XR_BOUNDARY_VISIBILITY_SUPPRESSION_NOT_ALLOWED_META
                         ? " (not while passthrough is off)" : ""));

@@ -382,22 +382,23 @@ size where it was scanned, never one over the other.
 |---|---|
 | Trigger | Start a scan; pull again to finish it and start training |
 | B / Y | Switch between the real room and the reconstruction, fading through black |
-| A / X | Room scale, or a hologram on a table top in front of you |
 | Thumbstick press | Reset: stop training and forget the scene |
 | Menu button (left controller) | Open and close the menu |
 
 What the app says is on panels with a dark background, so that it reads against the real
 room, the black and the Gaussians alike. The status panel shows what is going on and how
-far it has got. The menu has everything the buttons do, a connection check, and the
-settings: training steps, the most Gaussians, the most photos in a scan, how sharp the
+far it has got. The menu has everything the buttons do, the hologram on a table top in
+front of you, a connection check, and the settings: training steps, the most Gaussians, the most photos in a scan, how sharp the
 picture may be, whether to show frame rate and timings, and English or Chinese. The right
-controller points a line at it and the trigger picks.
+controller points a line at it and the trigger picks; with the line off every row the
+trigger picks nothing.
 
 Nothing that ends a task happens on one press, because a trigger is pulled by accident too
 easily. Finishing a scan, starting one over a scene that is being trained or shown,
-resetting, and leaving the app each ask first, on a panel that opens with "cancel" under
-the highlight: A confirms, B or a second pull of the trigger cancels, and twelve seconds
-without an answer is a no. While a scan is being sent the trigger does nothing.
+resetting, and leaving the app each ask first, on a panel that is answered like the menu
+and no other way: point at "confirm" or "cancel" and pull the trigger. No button answers
+it, so nothing pressed without looking can, and twelve seconds without an answer is a
+no. While a scan is being sent the trigger does nothing.
 
 The app checks the connection before anything else and keeps checking: it tells apart no
 network at all, a server that does not answer, and a refused access token, says which on
@@ -485,7 +486,9 @@ one the app runs and the room stays black: the passthrough layer is never submit
 boundary to stay hidden: it is for walking round a room with the room in view, and a
 game's grid only gets in the way. The headset grants this only while passthrough is
 shown, and that includes the view of the reconstruction alone, where a black sheet hides
-the room: take care walking in that one.
+the room: take care walking in that one. For the same reason there is no "Made with
+Unity" screen: it comes before passthrough does, and the boundary showed for as long as
+it stayed. The headset's own loading screen is set to show the room as well.
 
 On a Quest 3 (72 Hz, each eye 1176x1232, which is 0.7 of full size as in the web viewer),
 following a 5000-step run of a synthetic scan on the cloud instance from its first frame:

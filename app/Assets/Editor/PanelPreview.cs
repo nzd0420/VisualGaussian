@@ -41,10 +41,10 @@ namespace Darkroom.EditorTools
 
             Make(-1.42f, 0.56f, Say("Finish the scan?", "结束扫描?"), new List<Panel.Row>
             {
-                Panel.Row.Button(Say("Cancel", "取消"), "B", selected: true),
-                Panel.Row.Button(Say("Confirm", "确认"), "A"),
-            }, Say("86 photos taken. They will be sent and trained.\nNo answer in 9 s is a no",
-                "已拍 86 张照片,将发送并开始训练。\n9 秒内不回答视为取消"));
+                Panel.Row.Button(Say("Cancel", "取消")),
+                Panel.Row.Button(Say("Confirm", "确认"), "", selected: true),
+            }, Say("86 photos taken. They will be sent and trained.\nPoint and pull the trigger\nNo answer in 9 s is a no",
+                "已拍 86 张照片,将发送并开始训练。\n指向并扣扳机选择\n9 秒内不回答视为取消"));
 
             Make(-0.86f, 0.46f, Say("Scanning", "正在扫描"), new List<Panel.Row>
             {
