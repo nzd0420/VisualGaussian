@@ -22,14 +22,15 @@ namespace Darkroom
         /// <summary>The most photos in a scan, both cameras together.</summary>
         public static int MaxPhotos { get => Get("photos", 240); set => Set("photos", value); }
 
-        /// <summary>Each eye's picture as a percentage of the headset's full size.</summary>
+        /// <summary>The most the Gaussians are drawn at, as a percentage of the eye's full size.</summary>
         public static int RenderPercent { get => Get("render", 70); set => Set("render", value); }
 
         /// <summary>Show frame rate and timings on the status panel.</summary>
         public static bool Performance { get => Get("performance", 0) != 0; set => Set("performance", value ? 1 : 0); }
 
-        /// <summary>The panels' words in Chinese instead of English.</summary>
-        public static bool Chinese { get => Get("chinese", 0) != 0; set => Set("chinese", value ? 1 : 0); }
+        /// <summary>The panels' words in Chinese instead of English. English unless chosen;
+        /// a choice made under the earlier name ("chinese") is not carried over.</summary>
+        public static bool Chinese { get => Get("language.chinese", 0) != 0; set => Set("language.chinese", value ? 1 : 0); }
 
         /// <summary>The choice after `current`, going round.</summary>
         public static int Next(int current, int[] choices)

@@ -76,10 +76,12 @@ namespace Darkroom.EditorTools
                 string type = feature.GetType().Name;
                 // Quest support, the Touch controllers, and passthrough: the AR session and
                 // camera, and composition layers, which is how the passthrough layer is shown.
+                // Boundary visibility lets the app ask for no boundary (Headset.cs).
                 if (type == "MetaQuestFeature" || type == "OculusTouchControllerProfile"
                     || type == "MetaQuestTouchPlusControllerProfile"
                     || type == "ARSessionFeature" || type == "ARCameraFeature"
-                    || type == "OpenXRCompositionLayersFeature")
+                    || type == "OpenXRCompositionLayersFeature"
+                    || type == "BoundaryVisibilityFeature")
                 {
                     feature.enabled = true;
                     EditorUtility.SetDirty(feature);
@@ -144,6 +146,8 @@ namespace Darkroom.EditorTools
             var viewerFields = new SerializedObject(viewer);
             viewerFields.FindProperty("splatShader").objectReferenceValue =
                 AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Splats.shader");
+            viewerFields.FindProperty("compositeShader").objectReferenceValue =
+                AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/SplatComposite.shader");
             viewerFields.ApplyModifiedPropertiesWithoutUndo();
 
             // The status panel. It places itself: in front of the eyes or on the left hand.

@@ -1,5 +1,7 @@
-// One flat colour, for the small wire markers left where photos were taken. Opaque, so
-// with passthrough on they show against the real room.
+// One flat colour, for the small wire markers left where photos were taken and for the
+// line the controller points with. Opaque, so with passthrough on they show against the
+// real room; drawn after the Gaussians, which arrive as one flat picture with no depth
+// to be hidden behind, so they show against the reconstruction too.
 Shader "Darkroom/Marker"
 {
     Properties
@@ -8,7 +10,7 @@ Shader "Darkroom/Marker"
     }
     SubShader
     {
-        Tags { "Queue" = "Geometry" "RenderType" = "Opaque" }
+        Tags { "Queue" = "Transparent+1" "RenderType" = "Opaque" }
         Pass
         {
             CGPROGRAM

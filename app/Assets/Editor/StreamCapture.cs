@@ -27,6 +27,7 @@ namespace Darkroom.EditorTools
 
         static LsplStream stream;
         static SplatCloud cloud;
+        static SplatLayer layer;
         static UnityWebRequest start, statusRequest;
         static ServerStatus status = new ServerStatus();
         static FrameHeader last;
@@ -50,6 +51,7 @@ namespace Darkroom.EditorTools
             Directory.CreateDirectory(outFolder);
             maxSteps = int.Parse(Env("DARKROOM_STEPS", "3000"));
             cloud = new SplatCloud(AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Splats.shader"));
+            layer = new SplatLayer(AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/SplatComposite.shader"));
             stream = new LsplStream(url, Env("DARKROOM_TOKEN"));
             string scene = Env("DARKROOM_SCENE");
             string body = "{\"max_steps\": " + maxSteps + ", \"record\": false"
@@ -139,10 +141,16 @@ namespace Darkroom.EditorTools
                 int inView = cloud.Drawn;
                 Color32[] uncut = Capture("final_front_all", 0f, cull: false);
                 int unculled = cloud.Drawn;
+                // As the headset draws them: on a picture of their own, laid over the
+                // screen. At full size that may not change a pixel either; at 70% it is
+                // the softer picture the headset shows when it has to save time.
+                Color32[] layered = Capture("final_front_layered", 0f, percent: 100);
+                Capture("final_front_layered_70", 0f, percent: 70);
                 File.WriteAllText(Path.Combine(outFolder, "capture.json"),
                     "{" + $"\"finished\": {(finished ? "true" : "false")}, \"frames\": {frames},"
                     + $" \"in_view\": {inView}, \"not_culled\": {unculled},"
                     + $" \"culling_changed_pixels\": {Differing(front, uncut)},"
+                    + $" \"layer_changed_pixels\": {Differing(front, layered)},"
                     + $" \"megabytes\": {stream.BytesReceived / 1e6:F2},"
                     + $" \"seconds\": {lastFrameAt - firstFrameAt:F1},"
                     + $" \"last_step\": {last?.step ?? -1}, \"gaussians\": {cloud.Count},"
@@ -165,8 +173,10 @@ namespace Darkroom.EditorTools
         }
 
         /// <summary>A picture from (0, 1.6, 0), turned `yaw` degrees to the right. With
-        /// `cull`, the Gaussians out of view are left out, as on the headset.</summary>
-        static Color32[] Capture(string name, float yaw, bool cull = true)
+        /// `cull`, the Gaussians out of view are left out, as on the headset. With a
+        /// `percent`, they are drawn at that size on a picture of their own first and that
+        /// is laid over the screen, as on the headset; without, straight in.</summary>
+        static Color32[] Capture(string name, float yaw, bool cull = true, int percent = 0)
         {
             var position = new Vector3(0f, 1.6f, 0f);
             var rotation = Quaternion.Euler(0f, yaw, 0f);
@@ -179,12 +189,24 @@ namespace Darkroom.EditorTools
             var projection = Matrix4x4.Perspective(FieldOfView, 1f, 0.05f, 100f);
             var target = RenderTexture.GetTemporary(Size, Size, 24, RenderTextureFormat.ARGB32);
             var commands = new CommandBuffer { name = "Darkroom capture" };
+            if (percent > 0)
+            {
+                int small = Mathf.RoundToInt(Size * percent / 100f);
+                layer.Render(cloud, new[] { view }, new[] { projection }, 1, small, small);
+            }
             commands.SetRenderTarget(target);
             commands.ClearRenderTarget(true, true, Color.black);
-            commands.SetViewProjectionMatrices(view, projection);
-            commands.SetGlobalVector("_ScreenParams",
-                new Vector4(Size, Size, 1f + 1f / Size, 1f + 1f / Size));
-            cloud.Draw(commands);
+            if (percent > 0)
+            {
+                // What a camera drawing into a texture would have set: the picture is not
+                // turned over on its way to another texture.
+                commands.SetGlobalVector("_ProjectionParams", new Vector4(-1f, 0.05f, 100f, 1f / 100f));
+                layer.Composite(commands);
+            }
+            else
+            {
+                cloud.Draw(commands, view, GL.GetGPUProjectionMatrix(projection, true), Size, Size);
+            }
             Graphics.ExecuteCommandBuffer(commands);
             commands.Release();
 
@@ -208,6 +230,7 @@ namespace Darkroom.EditorTools
             EditorApplication.update -= Tick;
             statusRequest?.Dispose();
             stream?.Dispose();
+            layer?.Dispose();
             cloud?.Dispose();
             EditorApplication.Exit(code);
         }

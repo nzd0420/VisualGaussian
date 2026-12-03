@@ -96,7 +96,7 @@ namespace Darkroom
                         + $"sort {cloud.SortMs:F1} ms   upload {cloud.UploadMs:F1} ms")
                     + " | " + (shown != null ? $"step {shown.step}   " : "waiting for the server   ")
                     + state + (error.Length > 0 ? "   " + error : "") + "   |   " + showing + scan
-                    + $" | eye {EyeSize(display)} at {Headset.RenderPercent}%");
+                    + $" | eye {EyeSize(display)}, Gaussians at {Headset.RenderPercent}%");
             }
             since = 0f;
             frames = 0;
@@ -190,7 +190,7 @@ namespace Darkroom
             if (Settings.Performance)
             {
                 rows.Add(Panel.Row.Text($"{fps:F0} / {refresh:F0} fps", $"GPU {gpuMs:F1} ms", dim: true));
-                rows.Add(Panel.Row.Text(Settings.Say("Picture size", "画面大小"),
+                rows.Add(Panel.Row.Text(Settings.Say("Gaussians drawn at", "高斯绘制大小"),
                     $"{Headset.RenderPercent}% / {Settings.RenderPercent}%", dim: true));
                 SplatCloud cloud = viewer != null ? viewer.Cloud : null;
                 if (cloud != null && cloud.Count > 0)

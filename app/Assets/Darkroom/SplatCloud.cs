@@ -10,7 +10,8 @@ namespace Darkroom
 {
     /// <summary>
     /// The Gaussians of one scene, held as the training server sends them (16 bytes each,
-    /// Spark's PackedSplats layout) and drawn by the Darkroom/Splats shader.
+    /// Spark's PackedSplats layout) and drawn by the Darkroom/Splats shader, an eye at a
+    /// time (SplatLayer.cs puts the eyes on one picture and that picture on the screen).
     ///
     /// A new frame overwrites the same buffers in place. Gaussians blend back to front, so
     /// their order is worked out again whenever the previous sort has finished: a Burst job
@@ -26,6 +27,9 @@ namespace Darkroom
         static readonly int ToWorldId = Shader.PropertyToID("_SplatToWorld");
         static readonly int OpacityId = Shader.PropertyToID("_Opacity");
         static readonly int FirstId = Shader.PropertyToID("_First");
+        static readonly int ViewId = Shader.PropertyToID("_SplatView");
+        static readonly int ProjectionId = Shader.PropertyToID("_SplatProjection");
+        static readonly int TargetId = Shader.PropertyToID("_SplatTarget");
 
         readonly Material material;
         readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
@@ -195,28 +199,22 @@ namespace Darkroom
 
         int Skipped => Mathf.Clamp(Mathf.RoundToInt(Drawn * SkipFraction), 0, Mathf.Max(0, Drawn - 1));
 
-        /// <summary>Draw in every camera this frame (both eyes of a headset).</summary>
-        public void Draw(int layer = 0)
-        {
-            if (Drawn == 0 || Opacity <= 0f) return;
-            Bind(properties);
-            var parameters = new RenderParams(material)
-            {
-                matProps = properties,
-                layer = layer,
-                worldBounds = new Bounds(Vector3.zero, Vector3.one * 10000f),
-                shadowCastingMode = ShadowCastingMode.Off,
-                receiveShadows = false,
-            };
-            Graphics.RenderPrimitivesIndexed(parameters, MeshTopology.Triangles, quadIndices, 6, 0,
-                Drawn - Skipped);
-        }
+        /// <summary>There is something to draw.</summary>
+        public bool Visible => Drawn > 0 && Opacity > 0f;
 
-        /// <summary>Draw into whatever the command buffer is rendering to.</summary>
-        public void Draw(CommandBuffer commands)
+        /// <summary>
+        /// Draw into whatever the command buffer is rendering to, `width` by `height`
+        /// pixels of it (its viewport), as one eye sees it: `view` takes the world to the
+        /// eye, which looks along -z, and `projection` is the eye's as the GPU wants it
+        /// (GL.GetGPUProjectionMatrix).
+        /// </summary>
+        public void Draw(CommandBuffer commands, Matrix4x4 view, Matrix4x4 projection, int width, int height)
         {
-            if (Drawn == 0 || Opacity <= 0f) return;
+            if (!Visible) return;
             Bind(properties);
+            commands.SetGlobalMatrix(ViewId, view);
+            commands.SetGlobalMatrix(ProjectionId, projection);
+            commands.SetGlobalVector(TargetId, new Vector4(width, height, 0f, 0f));
             commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 0,
                 MeshTopology.Triangles, 6, Drawn - Skipped, properties);
         }

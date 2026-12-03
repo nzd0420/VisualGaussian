@@ -26,9 +26,12 @@ namespace Darkroom
             public string server = "", token = "";
         }
 
-        [SerializeField] Shader splatShader;
+        [SerializeField] Shader splatShader, compositeShader;
 
         SplatCloud cloud;
+        SplatLayer layer;
+        Camera shownIn;     // the camera the Gaussians were handed to this frame
+        int shownAt = -1;   // and the frame
         LsplStream stream;
         UnityWebRequest statusRequest;
         float statusAt;
@@ -129,6 +132,9 @@ namespace Darkroom
             }
             if (splatShader == null) splatShader = Shader.Find("Darkroom/Splats");
             cloud = new SplatCloud(splatShader);
+            if (compositeShader == null) compositeShader = Shader.Find("Darkroom/SplatComposite");
+            layer = new SplatLayer(compositeShader);
+            Camera.onPreRender += DrawGaussians;
             stream = new LsplStream(settings.server, settings.token);
             Application.logMessageReceivedThreaded += KeepLog;
             Debug.Log($"[darkroom] started: {SystemInfo.deviceModel}, {Application.version}, {Application.unityVersion}");
@@ -198,7 +204,21 @@ namespace Darkroom
             cloud.ToWorld = table ? TableToWorld() : roomToWorld;
             Transform eye = Eye;
             cloud.Sort(eye.position, eye.rotation, Seen(Camera.main));
-            cloud.Draw(gameObject.layer);
+            // The Gaussians go on a picture of their own (SplatLayer). The camera is told
+            // now to lay it over its own; it is filled in just before the camera renders.
+            if (cloud.Visible && Camera.main != null)
+            {
+                shownIn = Camera.main;
+                shownAt = Time.frameCount;
+                layer.Show(shownIn, gameObject.layer);
+            }
+        }
+
+        void DrawGaussians(Camera camera)
+        {
+            if (camera != shownIn || shownAt != Time.frameCount || !cloud.Visible) return;
+            shownAt = -1; // once a frame, however often the camera is asked to render
+            layer.Render(cloud, camera, Headset.RenderPercent > 0 ? Headset.RenderPercent : Darkroom.Settings.RenderPercent);
         }
 
         /// <summary>
@@ -315,6 +335,8 @@ namespace Darkroom
             logRequest?.Dispose();
             statusRequest?.Dispose();
             stream?.Dispose();
+            Camera.onPreRender -= DrawGaussians;
+            layer?.Dispose();
             cloud?.Dispose();
         }
     }

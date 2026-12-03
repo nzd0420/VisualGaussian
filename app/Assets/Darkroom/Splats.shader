@@ -6,6 +6,9 @@
 // the picture matches the web viewer: 0.3 px of blur with the opacity lowered to keep the
 // same total, quads cut off at sqrt(5) standard deviations.
 //
+// It is drawn once for each eye onto a picture of the Gaussians alone (SplatLayer.cs), so
+// the eye and the picture's size are given to it and it uses none of Unity's own.
+//
 // Two things save work without changing a pixel (scripts/app_check.py draws a frame both
 // ways and compares): a quad is four vertices drawn with six indices, not six vertices;
 // and Gaussians out of view never get here, because the sort leaves them out. Shrinking a
@@ -19,7 +22,7 @@ Shader "Darkroom/Splats"
         Pass
         {
             ZWrite Off
-            ZTest LEqual
+            ZTest Always
             Cull Off
             Blend One OneMinusSrcAlpha // colours are premultiplied
 
@@ -27,12 +30,14 @@ Shader "Darkroom/Splats"
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 4.5
-            #pragma multi_compile_instancing
             #include "UnityCG.cginc"
 
             StructuredBuffer<uint> _Splats; // four words per Gaussian
             StructuredBuffer<uint> _Order;  // Gaussian indices, far to near
             float4x4 _SplatToWorld;         // may mirror: the covariance is carried through it
+            float4x4 _SplatView;            // world to this eye, looking along -z
+            float4x4 _SplatProjection;      // the eye's projection, as the GPU wants it
+            float4 _SplatTarget;            // x, y: the size in pixels of what is drawn into
             float _Opacity;
             int _First;                     // how many of the farthest to leave out (for measuring)
 
@@ -49,7 +54,7 @@ Shader "Darkroom/Splats"
             struct appdata
             {
                 uint vertexID : SV_VertexID;
-                uint instanceID : SV_InstanceID; // named as Unity's stereo macros expect
+                uint instanceID : SV_InstanceID;
             };
 
             struct v2f
@@ -57,7 +62,6 @@ Shader "Darkroom/Splats"
                 float4 pos : SV_POSITION;
                 float4 rgba : COLOR0;
                 float2 uv : TEXCOORD0;
-                UNITY_VERTEX_OUTPUT_STEREO
             };
 
             float3x3 rotation(float4 q) // x, y, z, w
@@ -85,18 +89,10 @@ Shader "Darkroom/Splats"
             v2f vert(appdata v)
             {
                 v2f o;
-                UNITY_SETUP_INSTANCE_ID(v);
                 UNITY_INITIALIZE_OUTPUT(v2f, o);
-                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.pos = float4(0, 0, 2, 1); // outside the clip volume: nothing is drawn
 
-                // With stereo instancing each Gaussian is drawn twice, once per eye.
-                #if defined(UNITY_STEREO_INSTANCING_ENABLED)
-                    uint slot = v.instanceID >> 1;
-                #else
-                    uint slot = v.instanceID;
-                #endif
-                uint at = _Order[slot + _First] * 4;
+                uint at = _Order[v.instanceID + _First] * 4;
                 uint w0 = _Splats[at], w1 = _Splats[at + 1], w2 = _Splats[at + 2], w3 = _Splats[at + 3];
 
                 float alpha = (w0 >> 24) / 255.0;
@@ -107,10 +103,10 @@ Shader "Darkroom/Splats"
                 scales *= packedScale != 0; // 0 marks a flat axis
                 float4 q = decodeQuaternion((w2 >> 16) & 0xff, w2 >> 24, w3 >> 24);
 
-                float4x4 toView = mul(UNITY_MATRIX_V, _SplatToWorld);
+                float4x4 toView = mul(_SplatView, _SplatToWorld);
                 float3 viewCenter = mul(toView, float4(center, 1)).xyz;
                 if (viewCenter.z >= 0.0) return o; // behind the eye (view space looks along -z)
-                float4 clipCenter = mul(UNITY_MATRIX_P, float4(viewCenter, 1));
+                float4 clipCenter = mul(_SplatProjection, float4(viewCenter, 1));
                 float limit = 1.4 * clipCenter.w;
                 if (abs(clipCenter.x) > limit || abs(clipCenter.y) > limit) return o;
 
@@ -119,8 +115,8 @@ Shader "Darkroom/Splats"
                 float3x3 rs = float3x3(r[0] * scales, r[1] * scales, r[2] * scales);
                 float3x3 m = mul((float3x3)toView, rs);
                 float3x3 cov = mul(m, transpose(m));
-                float2 size = _ScreenParams.xy;
-                float2 focal = 0.5 * size * float2(UNITY_MATRIX_P[0][0], UNITY_MATRIX_P[1][1]);
+                float2 size = _SplatTarget.xy;
+                float2 focal = 0.5 * size * float2(_SplatProjection[0][0], _SplatProjection[1][1]);
                 float invZ = 1.0 / viewCenter.z;
                 float2 j1 = focal * invZ;
                 float2 j2 = -(j1 * viewCenter.xy) * invZ;

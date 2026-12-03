@@ -353,9 +353,12 @@ docs/
   pipeline.md           the pipeline, stage by stage
 app/                    the headset app, a Unity project (in progress; see "The headset app")
   Assets/Darkroom/      Splats.shader, SplatCloud.cs: draw the streamed Gaussians, sorted
+                        SplatLayer.cs, SplatComposite.shader: on a smaller picture of their
+                        own, laid over the eye's
                         LsplStream.cs: the frame stream; DarkroomViewer.cs: ties them together
                         Scanner.cs: the scan (photos, the head's path, sending them)
-                        Headset.cs: floor-level tracking, picture size; Hud.cs: the status panel
+                        Headset.cs: floor-level tracking, the Gaussians' size, no boundary;
+                        Hud.cs: the status panel
                         Controls.cs: the buttons and the fade; Backdrop.shader: the black
                         Panel.cs, Panel.shader: a panel of text on a background
                         Menu.cs: the menu, the settings and the questions; Settings.cs
@@ -455,14 +458,19 @@ viewer's scans in the same way.
 **Keeping the frame rate.** Drawing Gaussians costs by the pixel, and that grows as a
 scene trains and as the wearer walks up to things. With the eye pictures at full size
 (1680x1760) the 399-photo scene took 25 to 33 ms of GPU time a frame with 133,000
-Gaussians in view, 32 frames a second, and 76 to 92 ms with 155,000. So the picture size
-looks after itself: after 1.2 seconds of late frames it drops a step (100, 85, 70, 60, 50
-percent), and after five seconds with the GPU done in about half the frame it rises one,
-never past the setting. That trades sharpness for smoothness. Two savings trade nothing:
+Gaussians in view, 32 frames a second, and 76 to 92 ms with 155,000. So the size the
+Gaussians are drawn at looks after itself: after 1.2 seconds of late frames it drops a
+step (100, 85, 70, 60, 50 percent), and after five seconds with the GPU done in about
+half the frame it rises one, never past the setting. That trades sharpness for
+smoothness, and only the reconstruction's: the Gaussians are drawn on a picture of their
+own, both eyes side by side, and laid over the eye's picture, which stays at full size,
+so the panels and their text are as sharp at 50 percent as at 100. (Shrinking the eye's
+whole picture, as the app first did, made the menus unreadable just when a scene got
+heavy.) At 100 percent the detour changes no pixel. Two savings trade nothing:
 a quad is four vertices with six indices, not six vertices, and Gaussians wholly out of
 view are left out by the sort instead of being thrown away one by one on the GPU, which in
 the check's view is 62,000 of 114,000. `scripts/app_check.py` draws one frame both ways
-and fails if a single pixel differs; the first version of the culling changed 200,000 of
+(and a third time through the picture of their own) and fails if a single pixel differs; the first version of the culling changed 200,000 of
 them by up to 30 levels, because leaving Gaussians out had changed the depth range the
 sort keys are spread over, and so the order of the rest. What these two save on the
 headset has not been measured yet. "Measure the drawing cost" in the settings draws at
@@ -473,6 +481,11 @@ Passthrough comes from Unity's OpenXR Meta package: an AR Camera Manager on the 
 camera background with zero alpha, and the OpenXR features "Meta Quest: Camera
 (Passthrough)", "Meta Quest: Session" and "Composition Layers Support". Without the last
 one the app runs and the room stays black: the passthrough layer is never submitted.
+"Meta Quest: Boundary Visibility" is on as well, and the app asks for the headset's
+boundary to stay hidden: it is for walking round a room with the room in view, and a
+game's grid only gets in the way. The headset grants this only while passthrough is
+shown, and that includes the view of the reconstruction alone, where a black sheet hides
+the room: take care walking in that one.
 
 On a Quest 3 (72 Hz, each eye 1176x1232, which is 0.7 of full size as in the web viewer),
 following a 5000-step run of a synthetic scan on the cloud instance from its first frame:

@@ -22,6 +22,7 @@ namespace Darkroom
     {
         const float Distance = 0.75f;    // from the eyes, where it opens
         const float AskSeconds = 12f;    // an unanswered question is a no
+        const float DeafSeconds = 0.35f; // after opening, before the trigger picks a row
 
         enum Page { Main, Settings, Question }
 
@@ -39,7 +40,7 @@ namespace Darkroom
         InputAction menuButton, pick, stick, yesButton, noButton;
         Page page;
         int highlighted = -1;
-        float stickAt, askUntil;
+        float stickAt, askUntil, openedAt;
         string askTitle = "", askDetail = "";
         Action askYes;
 
@@ -110,6 +111,7 @@ namespace Darkroom
         {
             page = which;
             highlighted = -1;
+            if (!IsOpen) openedAt = Time.unscaledTime;
             if (!IsOpen && head != null)
             {
                 // Where the wearer is looking, upright, a little below eye level.
@@ -215,6 +217,10 @@ namespace Darkroom
 
         void Pick()
         {
+            // The pull of the trigger that made the scanner ask its question reaches this
+            // too, in whichever order the two were set up, and "cancel" is under the
+            // highlight: taken as a pick it would answer the question before it is seen.
+            if (Time.unscaledTime - openedAt < DeafSeconds) return;
             if (!IsOpen || highlighted < 0 || highlighted >= actions.Count) return;
             Action chosen = actions[highlighted];
             if (chosen == null) return;
@@ -250,7 +256,7 @@ namespace Darkroom
                     () => Settings.Cap = Settings.Next(Settings.Cap, Settings.CapChoices));
                 Add(Settings.Say("Photos in a scan", "每次扫描的照片"), $"{Settings.MaxPhotos}",
                     () => Settings.MaxPhotos = Settings.Next(Settings.MaxPhotos, Settings.PhotoChoices));
-                Add(Settings.Say("Sharpness, at most", "画面清晰度上限"), $"{Settings.RenderPercent}%",
+                Add(Settings.Say("Scene sharpness, at most", "重建清晰度上限"), $"{Settings.RenderPercent}%",
                     () => Settings.RenderPercent = Settings.Next(Settings.RenderPercent, Settings.RenderChoices));
                 Add(Settings.Say("Frame rate and timings", "帧率和耗时"), Settings.Performance ? on : off,
                     () => Settings.Performance = !Settings.Performance);
@@ -262,8 +268,8 @@ namespace Darkroom
                     () => FindFirstObjectByType<Headset>()?.Measure(), dim: !can);
                 Add(Settings.Say("Back", "返回"), "", () => Open(Page.Main));
                 panel.Show(Settings.Say("Settings", "设置"), rows, Headset.Measured.Length > 0 ? Headset.Measured
-                    : Settings.Say("Steps, Gaussians and photos apply to the next scan\nSharpness drops by itself to keep the frame rate",
-                        "步数、高斯上限和照片数在下一次扫描生效\n为保持帧率,清晰度会自动降低"));
+                    : Settings.Say("Steps, Gaussians and photos apply to the next scan\nThe scene gets softer by itself to keep the frame rate; the panels do not",
+                        "步数、高斯上限和照片数在下一次扫描生效\n为保持帧率,重建画面会自动变柔,面板不受影响"));
                 return;
             }
             Scanner.Phase phase = scanner != null ? scanner.State : Scanner.Phase.Idle;
