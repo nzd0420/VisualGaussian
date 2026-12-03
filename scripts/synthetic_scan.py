@@ -11,6 +11,20 @@ photos are ray-traced with the same lens model and timing the server assumes
 PSNR climbs steadily: from 6 dB to about 22 dB over the default 3000 steps on an
 RTX 3080 Ti. If it stays near 10 dB, the conversion and the photos disagree.
 
+With --rooms 2 there is a second room behind a door, and the scan goes on into it:
+
+    python3 scripts/synthetic_scan.py http://127.0.0.1:8090 --rooms 2 --watch 0
+
+The first room is scanned and training starts, as before. A third of the way through,
+the walk goes on through the door and round the second room, and its photos are sent as
+they are taken, with the head's path a second at a time: the run takes them in, grows,
+and gets longer (server/growth.py). At the end the held-out PSNR is given for each room.
+Two more runs give what to compare that with:
+
+    --order first      the first room only: what it comes to when nothing is added
+    --order together   every photo in one scan, trained from the start for as many
+                       steps as the grown run took (--steps): the most to hope for
+
 Needs numpy and Pillow. The access token is read from the ACCESS_TOKEN environment
 variable, or from scripts/local.env.
 """
@@ -18,6 +32,7 @@ import argparse
 import io
 import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -32,6 +47,12 @@ from webxr_scan import Lens, PoseHistory, settings  # noqa: E402
 LATENCY_MS = 15.0  # what Scans() subtracts from a photo's timestamp
 ROOM_MIN = np.array([-2.0, -2.6, -2.5])  # COLMAP world: y down, so the ceiling is at -2.6
 ROOM_MAX = np.array([2.0, 0.0, 2.5])
+# With --rooms 2: a second room beyond the wall at z = 2.5, through a door in that wall.
+ROOM_B_MIN = np.array([-2.0, -2.6, 2.5])
+ROOM_B_MAX = np.array([2.0, 0.0, 7.5])
+ROOMS = [(ROOM_MIN, ROOM_MAX), (ROOM_B_MIN, ROOM_B_MAX)]
+DOOR_HALF, DOOR_TOP = 0.6, -2.1  # the door: 1.2 m wide, from the floor up to 2.1 m
+WALK_MS = 10000.0  # from the first circle to the second, 5 m at half a metre a second
 
 
 def head_pose(t_ms: float, turn_ms: float):
@@ -42,11 +63,24 @@ def head_pose(t_ms: float, turn_ms: float):
     return position, [0.0, np.sin(half), 0.0, np.cos(half)]
 
 
-def wall_colour(points: np.ndarray, face: np.ndarray) -> np.ndarray:
-    """A different pattern on each of the six faces: stripes, checks and a smooth wash."""
+def head_pose_two(t_ms: float, turn_ms: float):
+    """With two rooms: the circle in the first, then straight through the door (the
+    circle ends facing it), then the same circle 5 m on, in the middle of the second."""
+    if t_ms <= turn_ms:
+        return head_pose(t_ms, turn_ms)
+    along = min((t_ms - turn_ms) / WALK_MS, 1.0)
+    a = 2 * np.pi * max(t_ms - turn_ms - WALK_MS, 0.0) / turn_ms
+    position = [0.5 * np.sin(a), 1.6 + 0.08 * np.sin(3 * a), -5.0 * along - 0.5 * np.cos(a)]
+    half = -(2 * np.pi + a) / 2
+    return position, [0.0, np.sin(half), 0.0, np.cos(half)]
+
+
+def wall_colour(points: np.ndarray, face: np.ndarray, room: int = 0) -> np.ndarray:
+    """A different pattern on each of the six faces: stripes, checks and a smooth wash.
+    The second room has the patterns on other faces."""
     rgb = np.zeros(points.shape, np.float64)
     for index in range(6):
-        hit = face == index
+        hit = face == (index + 3 * room) % 6
         if not hit.any():
             continue
         axis = index // 2
@@ -60,19 +94,35 @@ def wall_colour(points: np.ndarray, face: np.ndarray) -> np.ndarray:
     return rgb
 
 
-def photo(lens: Lens, R: np.ndarray, C: np.ndarray) -> bytes:
-    """What a camera at C with camera-to-world rotation R sees of the room, as a JPEG."""
-    v, u = np.mgrid[0:lens.height, 0:lens.width]
-    rays = np.stack([(u + 0.5 - lens.cx) / lens.fx, (v + 0.5 - lens.cy) / lens.fy,
-                     np.ones(u.shape)], axis=-1).reshape(-1, 3) @ R.T
-    with np.errstate(divide="ignore"):
-        ahead = np.where(rays > 0, (ROOM_MAX - C) / rays, (ROOM_MIN - C) / rays)
+def walls(C: np.ndarray, rays: np.ndarray, room: int):
+    """Where rays from C leave a room, and by which of its six faces. C may be outside,
+    looking in through the door: then it is the far side that the rays leave by."""
+    low, high = ROOMS[room]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ahead = np.where(rays > 0, (high - C) / rays, (low - C) / rays)
     ahead = np.where(np.isfinite(ahead) & (ahead > 0), ahead, np.inf)  # rays along a wall
     axis = np.argmin(ahead, axis=1)
     distance = ahead[np.arange(len(rays)), axis]
-    points = C + rays * distance[:, None]
-    face = axis * 2 + (rays[np.arange(len(rays)), axis] > 0)
-    rgb = (wall_colour(points, face) * 255).astype(np.uint8).reshape(lens.height, lens.width, 3)
+    return C + rays * distance[:, None], axis * 2 + (rays[np.arange(len(rays)), axis] > 0)
+
+
+def photo(lens: Lens, R: np.ndarray, C: np.ndarray, rooms: int = 1) -> bytes:
+    """What a camera at C with camera-to-world rotation R sees of the room, as a JPEG.
+    With two rooms, also what it sees of the other one through the door."""
+    v, u = np.mgrid[0:lens.height, 0:lens.width]
+    rays = np.stack([(u + 0.5 - lens.cx) / lens.fx, (v + 0.5 - lens.cy) / lens.fy,
+                     np.ones(u.shape)], axis=-1).reshape(-1, 3) @ R.T
+    room = 1 if rooms == 2 and C[2] > ROOM_MAX[2] else 0
+    points, face = walls(C, rays, room)
+    colour = wall_colour(points, face, room)
+    if rooms == 2:
+        # The wall between the rooms is face 5 of the first and face 4 of the second.
+        door = ((face == (5 if room == 0 else 4)) & (np.abs(points[:, 0]) < DOOR_HALF)
+                & (points[:, 1] > DOOR_TOP))
+        if door.any():
+            beyond, beyond_face = walls(C, rays[door], 1 - room)
+            colour[door] = wall_colour(beyond, beyond_face, 1 - room)
+    rgb = (colour * 255).astype(np.uint8).reshape(lens.height, lens.width, 3)
     out = io.BytesIO()
     Image.fromarray(rgb).save(out, "JPEG", quality=90)
     return out.getvalue()
@@ -114,6 +164,13 @@ def main():
                              "as the headset app does")
     parser.add_argument("--watch", type=float, default=60.0,
                         help="seconds to follow the frame stream (0: until training ends)")
+    parser.add_argument("--rooms", type=int, choices=(1, 2), default=1,
+                        help="2: a second room behind a door, which the scan goes on into")
+    parser.add_argument("--order", choices=("grow", "first", "together"), default="grow",
+                        help="with two rooms: add the second while the first trains (grow), "
+                             "scan the first only, or scan both before training starts")
+    parser.add_argument("--grow-at", type=float, default=0.33,
+                        help="how far into the run to walk on, as a share of --steps")
     args = parser.parse_args()
     client = Client(args.base, settings()["ACCESS_TOKEN"])
     calibration = json.loads(Path(__file__).with_name("quest_cameras.json").read_text())
@@ -133,25 +190,67 @@ def main():
                  + (": set ACCESS_TOKEN to its access token" if error.code == 401 else ""))
 
     every_ms, turn_ms = 450.0, args.photos * 450.0
-    poses = []
-    for t in np.arange(-200.0, turn_ms + 200.0, 1000.0 / 90):
-        position, quaternion = head_pose(t, turn_ms)
-        poses.append([float(t), *position, *quaternion])
-    history = PoseHistory(poses)
+    two = args.rooms == 2
+    # The whole walk: with two rooms, on through the door and round the second.
+    walk_ms = turn_ms + (WALK_MS + turn_ms if two else 0.0)
+    moments = int(walk_ms // every_ms) if two else args.photos
+    # What is scanned before training starts, and what is added while it goes on.
+    first = moments if not two or args.order == "together" else args.photos
+    scan_ms = walk_ms if first == moments else turn_ms
+    grow = two and args.order == "grow"
+
+    def path(start_ms: float, end_ms: float) -> list:
+        rows = []
+        for t in np.arange(start_ms, end_ms, 1000.0 / 90):
+            position, quaternion = head_pose_two(t, turn_ms) if two else head_pose(t, turn_ms)
+            rows.append([float(t), *position, *quaternion])
+        return rows
+
+    poses = path(-200.0, scan_ms + 200.0)
+    history = PoseHistory(path(-200.0, walk_ms + 200.0))
     scan_id = f"scan-synthetic-{time.strftime('%H%M%S')}"
-    started, sent = time.time(), 0
-    for n in range(args.photos):
-        t = n * every_ms
+
+    def send(n: int) -> int:
+        """Both cameras' photos of moment n. Returns the bytes sent."""
+        t, size = n * every_ms, 0
         head = history.at(t - LATENCY_MS)
         for side, lens in lenses.items():
-            jpeg = photo(lens, *lens.pose(*head))
+            jpeg = photo(lens, *lens.pose(*head), rooms=args.rooms)
             client.call(f"/scan/frame?id={scan_id}&side={side}&n={n}&t={t}{sizes}{given[side]}",
                         jpeg).read()
-            sent += len(jpeg)
+            size += len(jpeg)
+        return size
+
+    started = time.time()
+    sent = sum(send(n) for n in range(first))
     took = time.time() - started
-    print(f"{scan_id}: sent {2 * args.photos} photos, {sent / 1e6:.1f} MB in {took:.0f} s", flush=True)
+    print(f"{scan_id}: sent {2 * first} photos, {sent / 1e6:.1f} MB in {took:.0f} s", flush=True)
     client.call(f"/scan/finish?id={scan_id}", json.dumps(
-        {"poses": poses, "options": {"steps": args.steps}}).encode()).read()
+        {"poses": poses, "options": {"steps": args.steps, "topup": grow}}).encode()).read()
+
+    def walk_on():
+        """The rest of the walk, as the headset would send it while the scan trains: the
+        photos of each second as they are taken, then that second of the head's path."""
+        while client.json("/api/status").get("step", 0) < args.steps * args.grow_at:
+            time.sleep(0.5)
+        status = client.json("/api/status")
+        print(f"  walking on at step {status['step']}: {moments - first} more moments", flush=True)
+        n, at_ms, began, report = first, scan_ms + 200.0, time.time(), {}
+        while at_ms < walk_ms + 200.0:
+            while n < moments and n * every_ms < at_ms + 1000.0:
+                send(n)
+                n += 1
+            report = client.json(f"/scan/path?id={scan_id}", json.dumps(
+                {"poses": path(at_ms, at_ms + 1000.0)}).encode())
+            if not report.get("open"):
+                print(f"  no more photos are taken: {report.get('reason')}", flush=True)
+                return
+            at_ms += 1000.0
+            time.sleep(max(0.0, (at_ms - scan_ms - 200.0) / 1000.0 - (time.time() - began)))
+        print(f"  walked on: {report.get('added')} photos added, {report.get('dropped')} dropped, "
+              f"{report.get('waiting')} waiting, in {time.time() - began:.0f} s", flush=True)
+
+    walker = threading.Thread(target=walk_on, daemon=True)
 
     state = ""
     while True:
@@ -164,6 +263,8 @@ def main():
         time.sleep(1)
     if state == "error":
         sys.exit(1)
+    if grow:
+        walker.start()
 
     # Follow the frame stream as a viewer would, acknowledging each frame.
     viewer = f"synthetic{int(time.time()) % 100000}"
@@ -181,9 +282,13 @@ def main():
             status = client.json("/api/status")
             if status["state"] in ("done", "error", "stopped"):
                 ended = ended or time.time()
-                if status["state"] != "done" or (last and last["step"] >= status["step"]) \
+                if walker.is_alive():
+                    ended = None  # done for now: the photos still to come take it up again
+                elif status["state"] != "done" or (last and last["step"] >= status["step"]) \
                         or time.time() - ended > 60:
                     break
+            else:
+                ended = None
             continue
         read_exact(stream, meta["bytes"])
         frames, received, last = frames + 1, received + meta["bytes"], meta
@@ -204,6 +309,20 @@ def main():
     if status["state"] == "error":
         print(status["error"][-800:])
         sys.exit(1)
+    final = status.get("final")
+    if two and final:
+        # Held-out PSNR room by room: the first circle, then the way through the door
+        # and the second circle together.
+        rooms = {"first room": [], "second room": []}
+        for name, value in final.get("held_out", {}).items():
+            number = int(name.rsplit(".", 1)[0].split("_")[1])
+            rooms["first room" if number < args.photos else "second room"].append(value)
+        parts = ", ".join(f"{room} {np.mean(values):.1f} dB over {len(values)} photos"
+                          for room, values in rooms.items() if values)
+        views = status.get("views", {})
+        print(f"held out: {final['psnr']:.1f} dB over {final['views']} photos; {parts}")
+        print(f"photos: {views.get('photos')} in the run, {views.get('added')} added while it trained, "
+              f"{views.get('seeded')} Gaussians started for them; {status['max_steps']} steps in all")
 
 
 if __name__ == "__main__":

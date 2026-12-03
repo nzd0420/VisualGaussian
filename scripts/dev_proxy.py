@@ -475,7 +475,7 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                     return self._reply(404, b"[]", "application/json")
                 return self._reply(200, json.dumps(rows[::3]).encode(), "application/json")
             if self.path.startswith("/scan/status"):
-                return self._reply(200, json.dumps(scans.status).encode(), "application/json")
+                return self._reply(200, json.dumps(scans.report()).encode(), "application/json")
             if self.path.startswith("/api/recordings"):
                 return self._reply(200, json.dumps(fetcher.listing()).encode(),
                                    "application/json")
@@ -524,8 +524,14 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                                     given if len(given) == 4 else None)
                 elif url.path == "/scan/depth":
                     scans.add_depth(query["id"], float(query["t"]), body)
+                elif url.path == "/scan/path":
+                    # While a scan trains and photos are added to it: a piece of the head's
+                    # path, which gives the photos it reaches their poses (TopUp).
+                    found = scans.add_path(query["id"], json.loads(body)["poses"])
+                    return self._reply(200, json.dumps(found).encode(), "application/json")
                 elif url.path == "/scan/reset":
                     scans.status = {"state": "idle"}
+                    scans.topup = None
                 elif url.path == "/scan/finish":
                     payload = json.loads(body)
                     scans.finish(query["id"], payload["poses"], payload.get("options", {}))

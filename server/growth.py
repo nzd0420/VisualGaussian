@@ -1,0 +1,220 @@
+"""A scene that grows while it trains: the parts that need no GPU.
+
+A scan is trained as before. While that goes on the wearer walks into a room the scan
+did not cover, and the headset sends more photos. Each one joins the run in progress:
+the run gets longer, new Gaussians are put where the photo sees nothing yet, and the
+photo is trained on with the rest. (docs/online-reconstruction-plan.zh-CN.md)
+
+Here are the decisions that make that up, kept apart from the trainer so that they can
+be checked on a computer without a GPU (scripts/growth_check.py):
+
+  Schedule      how long the run is, and the positions' learning rate at each step
+  ViewSampler   which photo to train on next
+  MomentSplit   which of the new photos are held out
+  place_camera  a new photo's camera, in the coordinates the scene is trained in
+  seed_points   where to put new Gaussians for a photo
+
+Needs numpy only.
+"""
+from __future__ import annotations
+
+import math
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+
+
+class Schedule:
+    """How long the run is, and how far the positions' learning rate has come down.
+
+    A run that gets no more photos is as it always was: `max_steps` steps, with the
+    learning rate falling by the same factor every step to `end` (1%) of its start.
+
+    Photos that arrive make the run longer, by `steps_per_view` each, and never leave
+    less than `tail` steps to go: new Gaussians start as random points and need the
+    steps. They also need a learning rate that can still move them, so the rate is put
+    back to `hold` (30%) of its start if it had fallen below that, and comes down from
+    there over the steps that are left. While photos keep arriving it therefore stays at
+    30% or more; when they stop it finishes as an ordinary run does.
+
+    A run that has finished can be taken up again the same way.
+    """
+
+    def __init__(self, max_steps: int, steps_per_view: int = 30, tail: int = 500,
+                 end: float = 0.01, hold: float = 0.3):
+        self.total = int(max_steps)
+        self.steps_per_view, self.tail = steps_per_view, tail
+        self.end = end
+        self.hold_at = math.log(hold) / math.log(end)  # how far down `hold` is, 0..1
+        # The rate falls from `since_at` (0..1, at step `since`) to 1 at `total`.
+        self.since, self.since_at = 0, 0.0
+
+    def progress(self, step: int) -> float:
+        """How far down the learning rate is at this step: 0 at its start, 1 at its end."""
+        span = self.total - self.since
+        if span <= 0:
+            return 1.0
+        along = min(max((step - self.since) / span, 0.0), 1.0)
+        return self.since_at + (1.0 - self.since_at) * along
+
+    def factor(self, step: int) -> float:
+        """The positions' learning rate at this step, as a share of its start."""
+        return self.end ** self.progress(step)
+
+    def extend(self, step: int, views: int):
+        """`views` more photos to train on arrived, with `step` steps done."""
+        if views <= 0:
+            return
+        at = min(self.progress(step), self.hold_at)
+        self.total = max(self.total + views * self.steps_per_view, step + self.tail)
+        self.since, self.since_at = step, at
+
+    @property
+    def refine_stop(self) -> int:
+        """Gaussians are moved and added until this step: for the first 85% of the run,
+        and again for the first 85% of what each lot of photos leaves to go."""
+        return self.since + int((self.total - self.since) * 0.85)
+
+
+class ViewSampler:
+    """Which photo to train on next.
+
+    Every photo in turn, in a new random order each time round, as before. A photo that
+    has just arrived is also given `visits` steps of its own, on every other step for
+    as long as any such are owed: what is new takes shape quickly, and what was there
+    is still trained on half the time, so it is not forgotten.
+    """
+
+    def __init__(self, train: list, shuffle, visits: int = 15):
+        self.train = list(train)
+        self.shuffle = shuffle  # n -> the numbers 0..n-1 in a random order
+        self.visits = visits
+        self.order: list = []
+        self.fresh: deque = deque()  # [photo, steps still owed]
+        self.turn = False
+
+    def add(self, photos: list):
+        self.train.extend(photos)
+        for photo in photos:
+            self.fresh.append([photo, self.visits])
+        self.order = []  # a new round, with the new photos in it
+
+    def next(self) -> int:
+        self.turn = not self.turn
+        if self.fresh and self.turn:
+            item = self.fresh.popleft()
+            item[1] -= 1
+            if item[1] > 0:
+                self.fresh.append(item)
+            return item[0]
+        if not self.order:
+            self.order = [self.train[j] for j in self.shuffle(len(self.train))]
+        return self.order.pop()
+
+
+def moment_of(name: str) -> str:
+    """What two photos taken at one moment have in common: left_0012.jpg and
+    right_0012.jpg are moment 0012. Any other name is a moment of its own."""
+    stem = Path(name).stem
+    side, _, number = stem.partition("_")
+    return number if side in ("left", "right") and number else stem
+
+
+def split_views(names: list) -> tuple:
+    """Which photos to train on and which to hold out: every eighth moment is held out.
+
+    The two photos a headset takes at one moment with its two cameras (left_0012.jpg and
+    right_0012.jpg) count as one moment and stay together. Held out alone, a photo would
+    have its twin from 6 cm away in the training set, and the PSNR measured on it would
+    say more about that twin than about the scene.
+    """
+    moments: dict = {}
+    for index, name in enumerate(names):
+        moments.setdefault(moment_of(name), []).append(index)
+    train, held = [], []
+    for k, key in enumerate(sorted(moments)):
+        (held if k % 8 == 0 else train).extend(moments[key])
+    return sorted(train), sorted(held)
+
+
+class MomentSplit:
+    """The same rule for photos that arrive later, one at a time.
+
+    The moments of the scan are counted as split_views counts them, and each new moment
+    takes the next number. For photos that arrive in the order they were taken this
+    holds out exactly the photos split_views would, given all of them at once. A photo
+    that arrives late never changes what was decided for the ones before it.
+    """
+
+    def __init__(self, names: list):
+        self.held_moments = {key: k % 8 == 0
+                             for k, key in enumerate(sorted({moment_of(n) for n in names}))}
+
+    def held(self, name: str) -> bool:
+        key = moment_of(name)
+        if key not in self.held_moments:
+            self.held_moments[key] = len(self.held_moments) % 8 == 0
+        return self.held_moments[key]
+
+
+def transform_scale(transform: np.ndarray) -> float:
+    """How many of the scene's units make a metre, for the parser's transform."""
+    return float(np.linalg.norm(np.asarray(transform)[0, :3]))
+
+
+def place_camera(transform: np.ndarray, R: np.ndarray, C: np.ndarray) -> np.ndarray:
+    """A camera (rotation camera-to-world and centre, in the capture's world in metres)
+    as a 4x4 camera-to-world matrix in the coordinates the scene is trained in.
+
+    gsplat's parser moves, turns and scales a scene by a transform worked out from the
+    cameras of the scan (examples/datasets/normalize.py). That transform stays as it is
+    for the life of the scene, and a later photo is put through the same one, the way
+    the parser's transform_cameras does it: the rotation is left without the scale.
+    """
+    camera = np.eye(4)
+    camera[:3, :3], camera[:3, 3] = R, C
+    placed = np.asarray(transform, dtype=np.float64) @ camera
+    placed[:3, :3] /= np.linalg.norm(placed[0, :3])
+    return placed
+
+
+def seed_points(alpha: np.ndarray, colours: np.ndarray, K: np.ndarray, camtoworld: np.ndarray,
+                near: float, far: float, most: int, rng: np.random.Generator,
+                clear: float = 0.5, least: float = 0.02):
+    """Starting points for new Gaussians, where a new photo sees nothing yet.
+
+    `alpha` [h, w] is how much of each pixel the scene as it is now covers, drawn small
+    from the photo's camera; `colours` [h, w, 3] (0..255) is the photo at that size, and
+    `K` the camera's intrinsics for that size. Pixels covered less than `clear` are
+    holes. Points are put along the rays through holes only, at a random distance from
+    `near` to `far`, in the photo's colour there: what is already built gets none.
+
+    How many: `most` for a photo that is all hole, in proportion for less, and none when
+    under `least` of the photo is hole (the edges of things always are, a little).
+
+    Returns positions [n, 3], colours [n, 3] in 0..1, and a size for each: a third of
+    the distance between neighbouring points, as seen from the camera, at its depth.
+    """
+    holes = np.asarray(alpha) < clear
+    share = float(holes.mean())
+    empty = (np.zeros((0, 3), np.float32), np.zeros((0, 3), np.float32), np.zeros((0,), np.float32))
+    if share < least or most <= 0:
+        return empty
+    rows, columns = np.nonzero(holes)
+    count = min(int(round(most * share)), len(rows))
+    if count <= 0:
+        return empty
+    pick = rng.choice(len(rows), size=count, replace=False)
+    rows, columns = rows[pick], columns[pick]
+    u = columns + rng.uniform(0.0, 1.0, count)
+    v = rows + rng.uniform(0.0, 1.0, count)
+    depth = rng.uniform(near, far, count)
+    in_camera = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(count)], axis=1)
+    in_camera *= depth[:, None]
+    positions = in_camera @ camtoworld[:3, :3].T + camtoworld[:3, 3]
+    apart = math.sqrt(holes.sum() / count)  # pixels between neighbours
+    sizes = depth * apart / K[0, 0] / 3.0
+    return (positions.astype(np.float32),
+            (np.asarray(colours)[rows, columns, :3] / 255.0).astype(np.float32),
+            sizes.astype(np.float32))

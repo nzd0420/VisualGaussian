@@ -145,12 +145,29 @@ def sent_intrinsics(record: dict) -> dict | None:
 
 
 class PoseHistory:
-    """Head poses [t_ms, px, py, pz, qx, qy, qz, qw], interpolated to any time."""
+    """Head poses [t_ms, px, py, pz, qx, qy, qz, qw], interpolated to any time. More can
+    be added as the head goes on."""
 
-    def __init__(self, rows):
-        data = np.array(sorted(rows, key=lambda row: row[0]), dtype=np.float64)
-        self.t = data[:, 0].tolist()
-        self.p, self.q = data[:, 1:4], data[:, 4:8]
+    def __init__(self, rows=()):
+        self.t, self.p, self.q = [], [], []
+        self.extend(rows)
+
+    def extend(self, rows):
+        rows = sorted(([float(value) for value in row[:8]] for row in rows), key=lambda row: row[0])
+        if rows and self.t and rows[0][0] <= self.t[-1]:
+            # Not after what is there (a piece sent twice, or late): sort it all again.
+            rows = sorted([[t, *p, *q] for t, p, q in zip(self.t, self.p, self.q)] + rows,
+                          key=lambda row: row[0])
+            self.t, self.p, self.q = [], [], []
+        for row in rows:
+            self.t.append(row[0])
+            self.p.append(np.array(row[1:4]))
+            self.q.append(np.array(row[4:8]))
+
+    @property
+    def last(self) -> float:
+        """The time of the newest pose; minus infinity with none."""
+        return self.t[-1] if self.t else float("-inf")
 
     def at(self, t_ms: float, window_ms: float = 80.0):
         i = bisect.bisect_left(self.t, t_ms)
@@ -161,6 +178,18 @@ class PoseHistory:
             return None
         a = (t_ms - t0) / (t1 - t0)
         return quat_to_matrix(slerp(self.q[i - 1], self.q[i], a)), (1 - a) * self.p[i - 1] + a * self.p[i]
+
+
+def read_poses(scan_dir: Path) -> list:
+    """A scan's head path: what came when it was finished, and the pieces sent after
+    that, while photos were still being added (TopUp)."""
+    rows = json.loads((scan_dir / "poses.json").read_text())
+    more = scan_dir / "poses_more.jsonl"
+    if more.exists():
+        for line in more.read_text().splitlines():
+            if line:
+                rows.extend(json.loads(line))
+    return rows
 
 
 def write_colmap(out: Path, lenses: dict, frames: list, points: np.ndarray, colours: np.ndarray):
@@ -245,7 +274,7 @@ def depth_points(captures: list, frames: list, lenses: dict, times: dict, images
 def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: float,
                     window_ms: float = 200.0, copy_images: bool = True) -> dict:
     """Pair every received frame with its camera pose and write the COLMAP workspace."""
-    history = PoseHistory(json.loads((scan_dir / "poses.json").read_text()))
+    history = PoseHistory(read_poses(scan_dir))
     records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
     if out.exists():
         shutil.rmtree(out)
@@ -310,7 +339,7 @@ def photo_poses(scan_dir: Path, calibration: dict, latency_ms: float, side: str 
     The same poses that training uses, for a viewer that wants to stand where a photo
     was taken and compare it with the reconstruction. Also the camera's field of view.
     """
-    history = PoseHistory(json.loads((scan_dir / "poses.json").read_text()))
+    history = PoseHistory(read_poses(scan_dir))
     records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
     lens, photos = None, []
     for record in sorted(records, key=lambda r: r["t"]):
@@ -341,6 +370,111 @@ def lens_in_head(calibration: dict, width: int, height: int, side: str = "left")
     return {"p": (FLIP @ C).tolist(), "q": [x, y, z, w], "fov": fov, "aspect": width / height}
 
 
+class TopUp:
+    """Photos taken after a scan was finished, while it trains: each is given its pose
+    and handed to the training server, which adds it to the run in progress.
+
+    The wearer has walked on, into a room the scan did not cover. The headset goes on
+    taking photos by itself and sends them as before, and now also sends the head's
+    path in pieces, a second or so at a time: a photo's pose is worked out as soon as
+    the path reaches the moment it was taken, in the same way and by the same lenses as
+    the scan's own photos. So the new photos are in the scan's coordinates, and what is
+    built from them joins on to what is there.
+
+    The photo files are put in the scene's more/ folder, where the training server
+    reads them. Everything is also kept with the scan (frames/, frames.jsonl,
+    poses_more.jsonl), so that build_workspace can later make one workspace of all of
+    it, to train from the start for comparison.
+    """
+
+    def __init__(self, scan_id: str, scan_dir: Path, out: Path, calibration: dict,
+                 latency_ms: float, upstream: tuple, window_ms: float = 200.0,
+                 patience_s: float = 15.0):
+        self.scan_id, self.scan_dir, self.out = scan_id, scan_dir, out
+        self.calibration, self.latency_ms, self.window_ms = calibration, latency_ms, window_ms
+        self.upstream, self.patience_s = upstream, patience_s
+        records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
+        self.lenses = {}  # by side: the lens the scan's own photos were given
+        for record in sorted(records, key=lambda r: (r["t"], r["side"])):
+            self._lens(record)
+        self.history = PoseHistory(read_poses(scan_dir))
+        self.waiting: list = []  # (record, when it came) for photos the path has not reached
+        self.added = self.dropped = 0
+        self.open, self.reason = True, ""
+        self.lock = threading.Lock()
+        (out / "more").mkdir(parents=True, exist_ok=True)
+
+    def _lens(self, record: dict) -> Lens:
+        side = record["side"]
+        if side not in self.lenses:
+            self.lenses[side] = Lens(self.calibration[side], record["width"], record["height"],
+                                     sent_intrinsics(record))
+        return self.lenses[side]
+
+    def report(self) -> dict:
+        return {"open": self.open, "added": self.added, "waiting": len(self.waiting),
+                "dropped": self.dropped, "reason": self.reason}
+
+    def photo(self, record: dict):
+        with self.lock:
+            self.waiting.append((record, time.time()))
+
+    def path(self, rows: list) -> dict:
+        """A piece of the head's path. Photos it reaches are posed and passed on."""
+        with self.lock:
+            if rows:
+                self.history.extend(rows)
+                with open(self.scan_dir / "poses_more.jsonl", "a") as f:
+                    f.write(json.dumps(rows) + "\n")
+            ready = self._ready()
+            if ready and self.open:
+                self._pass_on(ready)
+            return self.report()
+
+    def _ready(self) -> list:
+        """Photos whose moment the path now covers, as views for the training server.
+        One the path has a gap at is dropped, as is one that has waited too long."""
+        ready, still = [], []
+        now = time.time()
+        for record, came in self.waiting:
+            t = record["t"] - self.latency_ms
+            if t > self.history.last:
+                if now - came > self.patience_s:
+                    self.dropped += 1
+                else:
+                    still.append((record, came))
+                continue
+            head = self.history.at(t, self.window_ms)
+            if head is None:
+                self.dropped += 1
+                continue
+            lens = self._lens(record)
+            R, C = lens.pose(*head)
+            name = f"{record['side']}_{record['n']:04d}.jpg"
+            ready.append({"name": name, "fx": lens.fx, "fy": lens.fy, "cx": lens.cx, "cy": lens.cy,
+                          "R": R.reshape(-1).tolist(), "C": C.tolist()})
+        self.waiting = still
+        return ready
+
+    def _pass_on(self, views: list):
+        for view in views:
+            shutil.copyfile(self.scan_dir / "frames" / view["name"], self.out / "more" / view["name"])
+        try:
+            connection = http.client.HTTPConnection(*self.upstream, timeout=30)
+            connection.request("POST", "/api/views",
+                               body=json.dumps({"scene": self.scan_id, "views": views}))
+            reply = json.loads(connection.getresponse().read())
+            connection.close()
+        except (OSError, ValueError) as error:
+            reply = {"ok": False, "error": f"training server unreachable: {error}"}
+        self.added += int(reply.get("added", 0))
+        self.dropped += len(views) - int(reply.get("added", 0))
+        if not reply.get("ok"):
+            self.open, self.reason = False, str(reply.get("error", "refused"))[:200]
+        elif reply.get("full"):
+            self.open, self.reason = False, "the run holds all the photos it can"
+
+
 class Scans:
     """Receives scans from the viewer and turns each into a training run."""
 
@@ -354,7 +488,15 @@ class Scans:
         self.latency_ms, self.steps = latency_ms, steps
         self.calibration = json.loads((Path(__file__).with_name("quest_cameras.json")).read_text())
         self.status = {"state": "idle"}
+        self.topup: TopUp | None = None  # for the scan that is training, if it takes more photos
         self.lock = threading.Lock()
+
+    def report(self) -> dict:
+        """The scan's status, with how the photos added since it was finished are doing."""
+        topup = self.topup
+        if topup is not None and self.status.get("id") == topup.scan_id:
+            return {**self.status, "topup": topup.report()}
+        return self.status
 
     def _dir(self, scan_id: str) -> Path:
         safe = "".join(c for c in scan_id if c.isalnum() or c in "_-")
@@ -372,12 +514,26 @@ class Scans:
         if path.exists():
             raise ValueError(f"photo {path.name} was already received")
         path.write_bytes(jpeg)
+        record = {"side": side, "n": n, "t": t, "width": width, "height": height,
+                  **(intrinsics or {})}
         with self.lock:
             with open(scan_dir / "frames.jsonl", "a") as f:
-                f.write(json.dumps({"side": side, "n": n, "t": t, "width": width,
-                                    "height": height, **(intrinsics or {})}) + "\n")
+                f.write(json.dumps(record) + "\n")
+            topup = self.topup
+            if topup is not None and topup.scan_id == scan_dir.name:
+                # A photo for the scan that is training: it waits for its piece of the path.
+                topup.photo(record)
+                return
             received = self.status.get("frames", 0) + 1 if self.status.get("id") == scan_id else 1
             self.status = {"id": scan_id, "state": "receiving", "frames": received}
+
+    def add_path(self, scan_id: str, poses: list) -> dict:
+        """A piece of the head's path, sent while the scan trains and photos are added."""
+        topup = self.topup
+        if topup is None or topup.scan_id != self._dir(scan_id).name:
+            return {"open": False, "added": 0, "waiting": 0, "dropped": 0,
+                    "reason": "this scan takes no more photos"}
+        return topup.path(poses)
 
     def add_depth(self, scan_id: str, t: float, data: bytes):
         """One depth capture: float32 x, y, z triples in three.js room coordinates."""
@@ -402,6 +558,7 @@ class Scans:
         try:
             # With no GPU machine the training server runs here and reads scenes/ itself.
             local = not self.ssh_host
+            self.topup = None
             scan_dir = CAPTURES / scan_id
             out = SCENES / scan_id if local else CAPTURES / f"{scan_id}_colmap"
             self._set(scan_id, "building")
@@ -419,6 +576,11 @@ class Scans:
                      "record": bool(options.get("record", False))}
             if "cap" in options:  # the most Gaussians: the headset app's settings give it
                 start["cap"] = max(10_000, min(int(options["cap"]), 1_000_000))
+            # More photos while it trains: only when the training server reads this
+            # computer's own files, which is where the photos are put for it.
+            grow = bool(options.get("topup")) and local
+            if grow:
+                start["grow"] = True
             body = json.dumps(start)
             connection = http.client.HTTPConnection(*self.upstream, timeout=60)
             connection.request("POST", "/api/start", body=body)
@@ -426,6 +588,9 @@ class Scans:
             connection.close()
             if not reply.get("ok"):
                 raise RuntimeError(reply.get("error", "the training server refused the scene"))
+            if grow:
+                self.topup = TopUp(scan_id, scan_dir, out, self.calibration,
+                                   float(options.get("latency_ms", self.latency_ms)), self.upstream)
             self._set(scan_id, "training", frames=summary["frames"])
         except Exception as error:
             traceback.print_exc()

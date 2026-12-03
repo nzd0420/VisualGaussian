@@ -22,7 +22,7 @@ import time
 import traceback
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -33,6 +33,9 @@ import torch
 import torch.nn.functional as F
 from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
+
+from growth import (MomentSplit, Schedule, ViewSampler, place_camera, seed_points,
+                    split_views, transform_scale)
 
 try:
     from fused_ssim import fused_ssim
@@ -91,6 +94,10 @@ class Scene:
     to_world: list | None = None
     floor: float = 0.0
     anchored: bool = False  # scanned in the viewer's own AR session: already in place
+    # For a run that takes more photos as it goes: the photos' file names, in order, and
+    # the parser's transform, which a later photo's camera is put through as well.
+    names: list = field(default_factory=list)
+    transform: np.ndarray | None = None
 
 
 def _load_images(paths, max_size):
@@ -146,26 +153,6 @@ def _real_world(data_dir: str, parser):
         return to_world.tolist(), 0.0, True
     heights = parser.points @ to_world[1, :3] + to_world[1, 3]  # y in the capture world
     return to_world.tolist(), float(np.percentile(heights, 98)), False  # y points down
-
-
-def split_views(names: list) -> tuple:
-    """Which photos to train on and which to hold out: every eighth moment is held out.
-
-    The two photos a headset takes at one moment with its two cameras (left_0012.jpg and
-    right_0012.jpg) count as one moment and stay together. Held out alone, a photo would
-    have its twin from 6 cm away in the training set, and the PSNR measured on it would
-    say more about that twin than about the scene.
-    """
-    moments: dict = {}
-    for index, name in enumerate(names):
-        stem = Path(name).stem
-        side, _, number = stem.partition("_")
-        key = number if side in ("left", "right") and number else stem
-        moments.setdefault(key, []).append(index)
-    train, held = [], []
-    for k, key in enumerate(sorted(moments)):
-        (held if k % 8 == 0 else train).extend(moments[key])
-    return sorted(train), sorted(held)
 
 
 def _patch_pycolmap_for_windows():
@@ -225,7 +212,36 @@ def load_colmap_scene(name: str, data_dir: str, examples_dir: str, max_size: int
         to_world=to_world,
         floor=floor,
         anchored=anchored,
+        names=[Path(path).name for path in parser.image_paths],
+        transform=np.asarray(parser.transform, dtype=np.float64),
     )
+
+
+SMALL = 4  # a new photo's holes are looked for on a picture this many times smaller
+
+
+def load_view(view: dict, folder: Path, max_size: int) -> dict:
+    """One more photo for a run in progress, read and made ready off the training thread.
+
+    `view` names a file in `folder` and gives the camera that took it: fx, fy, cx, cy
+    for the photo as it is in the file, and R (camera to world, nine numbers by rows)
+    and C (the centre) in the capture's world in metres, as the scan's own cameras are
+    given in its COLMAP workspace.
+    """
+    name = str(view["name"])
+    if Path(name).name != name or not name.lower().endswith((".jpg", ".jpeg", ".png")):
+        raise ValueError(f"bad photo name {name!r}")
+    (image, scale), = _load_images([str(folder / name)], max_size)
+    K = np.array([[view["fx"], 0.0, view["cx"]], [0.0, view["fy"], view["cy"]], [0.0, 0.0, 1.0]])
+    K[:2] *= scale
+    height, width = image.shape[:2]
+    size = (max(width // SMALL, 8), max(height // SMALL, 8))
+    R = np.asarray(view["R"], dtype=np.float64).reshape(3, 3)
+    C = np.asarray(view["C"], dtype=np.float64).reshape(3)
+    if not (np.isfinite(R).all() and np.isfinite(C).all() and np.isfinite(K).all()):
+        raise ValueError(f"photo {name} has a camera that is not a number")
+    return {"name": name, "image": image, "K": K, "R": R, "C": C,
+            "small": cv2.resize(image, size, interpolation=cv2.INTER_AREA)}
 
 
 # -------------------------------------------------------------------------- trainer
@@ -243,6 +259,13 @@ class TrainConfig:
     record: bool = True  # also write every one of those frames to a replay file
     ssim_lambda: float = 0.2
     max_size: int = 1280
+    # A run that takes more photos while it goes (growth.py). Each photo to train on
+    # makes the run `steps_per_view` longer and lets the scene have `grow_per_view` more
+    # Gaussians, up to twice `cap`; `max_views` photos is all the GPU is asked to hold.
+    grow: bool = False
+    steps_per_view: int = 30
+    grow_per_view: int = 600
+    max_views: int = 800
 
 
 def _knn_mean_dist(points: torch.Tensor) -> torch.Tensor:
@@ -277,6 +300,29 @@ def create_splats(scene: Scene, cfg: TrainConfig):
         for name, _, lr in params
     }
     return splats, optimizers
+
+
+@torch.no_grad()
+def append_splats(splats, optimizers, new: dict):
+    """Add Gaussians at the end, with nothing remembered about them by the optimizers.
+
+    At the end, so that the ones already there keep their places: frames are sent to
+    viewers as differences, index for index.
+    """
+    for name, optimizer in optimizers.items():
+        group = optimizer.param_groups[0]
+        old = group["params"][0]
+        more = new[name].to(device=old.device, dtype=old.dtype)
+        grown = torch.nn.Parameter(torch.cat([old.detach(), more]))
+        state = optimizer.state.pop(old, None)
+        if state is not None:
+            for key, value in state.items():
+                # Adam's running averages, one row a Gaussian; its step count is left.
+                if torch.is_tensor(value) and value.dim() > 0 and value.shape[0] == old.shape[0]:
+                    state[key] = torch.cat([value, torch.zeros_like(more)])
+            optimizer.state[grown] = state
+        group["params"] = [grown]
+        splats[name] = grown
 
 
 @torch.no_grad()
@@ -392,9 +438,14 @@ class Session:
     """One training run. `Session.current` is what the HTTP handlers talk to."""
 
     def __init__(self, cfg: TrainConfig, loader, run: int = 1, viewers=lambda: 0,
-                 runs_dir: Path | None = None):
+                 runs_dir: Path | None = None, more_dir: Path | None = None):
         self.cfg = cfg
         self.runs_dir = runs_dir
+        self.more_dir = more_dir  # where photos that arrive during the run are put
+        self.incoming: list = []  # those photos, read and waiting for the training thread
+        self.total_steps = cfg.max_steps  # grows with the photos
+        self.views = {"growing": False, "photos": 0, "added": 0, "held_out": 0,
+                      "seeded": 0, "full": False, "at_cap": False}
         self.recorder: Recorder | None = None
         self.recording = ""  # name of the replay file, once the run has finished
         self.loader = loader
@@ -426,7 +477,8 @@ class Session:
             "error": self.error,
             "config": asdict(self.cfg),
             "step": self.step,
-            "max_steps": self.cfg.max_steps,
+            "max_steps": self.total_steps,
+            "views": self.views,
             "gaussians": self.count,
             "loss": self.loss,
             "steps_per_sec": self.steps_per_sec,
@@ -454,6 +506,28 @@ class Session:
 
     def stop(self):
         self.stop_flag = True
+        with self.cond:
+            self.cond.notify_all()  # a finished run may be waiting for more photos
+
+    def add_views(self, views: list) -> dict:
+        """More photos for this run, from the scan it is training (see load_view). They
+        join at the training thread's next step. Says how many were taken, and whether
+        that is all the run can hold."""
+        if not self.cfg.grow or self.cfg.strategy != "mcmc" or self.more_dir is None:
+            return {"ok": False, "error": "this run takes no more photos"}
+        taken = 0
+        for view in views:
+            if self.stop_flag or self.state in ("stopped", "error"):
+                return {"ok": False, "added": taken, "error": "the run has ended"}
+            if self.views["photos"] + len(self.incoming) >= self.cfg.max_views:
+                self.views["full"] = True
+                break
+            ready = load_view(view, self.more_dir, self.cfg.max_size)
+            with self.cond:
+                self.incoming.append(ready)
+                self.cond.notify_all()
+            taken += 1
+        return {"ok": True, "added": taken, "full": self.views["full"]}
 
     # ---- training thread
 
@@ -473,12 +547,25 @@ class Session:
         if self.recorder:
             self.recorder.add(frame)
 
+    def _psnr(self, scene: Scene, splats, viewmats) -> float:
+        """PSNR on two held-out views, while training: a quick figure to show, for two
+        extra renders at a time."""
+        views = scene.val_idx[:: max(1, len(scene.val_idx) // 2)][:2]
+        values = self._psnr_of(scene, splats, viewmats, views)
+        return float(np.mean(values)) if values else 0.0
+
+    def _final(self, scene: Scene, splats, viewmats) -> dict:
+        """PSNR over every held-out view, for a figure to rely on, and view by view: a
+        scene that grew can then be looked at a room at a time."""
+        values = self._psnr_of(scene, splats, viewmats, scene.val_idx)
+        return {"psnr": float(np.mean(values)) if values else 0.0,
+                "views": len(scene.val_idx), "trained_on": len(scene.train_idx),
+                "held_out": {scene.names[i]: round(value, 2)
+                             for i, value in zip(scene.val_idx, values)}}
+
     @torch.no_grad()
-    def _psnr(self, scene: Scene, splats, viewmats, every: bool = False) -> float:
-        """PSNR on held-out views: two of them while training, for a quick figure to show
-        (two extra renders at a time); all of them when `every`, for one to rely on."""
+    def _psnr_of(self, scene: Scene, splats, viewmats, views: list) -> list:
         values = []
-        views = scene.val_idx if every else scene.val_idx[:: max(1, len(scene.val_idx) // 2)][:2]
         for i in views:
             pixels = scene.images[i].float() / 255.0
             height, width = pixels.shape[:2]
@@ -492,7 +579,7 @@ class Session:
             )
             mse = F.mse_loss(render[0].clamp(0, 1), pixels)
             values.append(-10.0 * math.log10(max(mse.item(), 1e-10)))
-        return float(np.mean(values)) if values else 0.0
+        return values
 
     def _run(self):
         try:
@@ -502,19 +589,124 @@ class Session:
             self.state = "error"
             print(self.error, flush=True)
         finally:
-            self.finished = time.time()
-            if self.recorder:
-                self.recorder.close(keep=self.state == "done")
-                if self.state == "done":
-                    self.recording = self.recorder.name
+            self.finished = self.finished or time.time()
+            self._close_recorder(keep=self.state == "done")
             with self.cond:
                 self.cond.notify_all()
             torch.cuda.empty_cache()
+
+    def _close_recorder(self, keep: bool):
+        recorder, self.recorder = self.recorder, None
+        if recorder:
+            recorder.close(keep=keep)
+            if keep:
+                self.recording = recorder.name
+
+    @torch.no_grad()
+    def _take_in(self, scene: Scene, splats, optimizers, strategy, schedule: Schedule,
+                 sampler: ViewSampler, split: MomentSplit, step: int, rng) -> torch.Tensor:
+        """Photos that arrived since the last step join the run. Returns every camera's
+        view matrix, the new ones included.
+
+        A photo to train on makes the run longer and raises the most Gaussians allowed
+        (growth.py). Where it sees nothing of the scene as it is now, it is given
+        Gaussians to start from: the strategy only ever puts new Gaussians next to ones
+        that are there, so without these a new room would stay empty. A held-out photo
+        is only kept, to measure with.
+        """
+        cfg = self.cfg
+        with self.cond:
+            arrived, self.incoming = self.incoming, []
+        scale = transform_scale(scene.transform)
+        most = 2 * cfg.cap  # Gaussians, however many photos come
+        have = set(scene.names)
+        fresh, seeds = [], []
+        seeded = 0
+        for view in arrived:
+            if view["name"] in have:
+                continue
+            have.add(view["name"])
+            index = len(scene.images)
+            placed = place_camera(scene.transform, view["R"], view["C"])
+            camtoworld = torch.from_numpy(placed).float().to(DEVICE)
+            scene.images.append(torch.from_numpy(view["image"]).to(DEVICE))
+            scene.names.append(view["name"])
+            scene.camtoworlds = torch.cat([scene.camtoworlds, camtoworld[None]])
+            scene.Ks = torch.cat([scene.Ks, torch.from_numpy(view["K"]).float().to(DEVICE)[None]])
+            self.views["added"] += 1
+            if split.held(view["name"]):
+                scene.val_idx.append(index)
+                self.views["held_out"] += 1
+                continue
+            scene.train_idx.append(index)
+            fresh.append(index)
+
+            # How much of this photo the scene already covers, on a small picture.
+            small = view["small"]
+            height, width = small.shape[:2]
+            K = view["K"].copy()
+            K[0] *= width / view["image"].shape[1]
+            K[1] *= height / view["image"].shape[0]
+            _, alphas, _ = rasterization(
+                means=splats["means"], quats=splats["quats"],
+                scales=torch.exp(splats["scales"]),
+                opacities=torch.sigmoid(splats["opacities"]),
+                colors=torch.cat([splats["sh0"], splats["shN"]], 1),
+                viewmats=torch.linalg.inv(camtoworld)[None],
+                Ks=torch.from_numpy(K).float().to(DEVICE)[None],
+                width=width, height=height, sh_degree=cfg.sh_degree,
+            )
+            room = most - len(splats["means"]) - seeded
+            found = seed_points(alphas[0, :, :, 0].cpu().numpy(), small, K, placed,
+                                0.3 * scale, 3.0 * scale, min(cfg.grow_per_view, room), rng)
+            if len(found[0]):
+                seeds.append(found)
+                seeded += len(found[0])
+
+        if fresh:
+            schedule.extend(step, len(fresh))
+            self.total_steps = schedule.total
+            strategy.refine_stop_iter = schedule.refine_stop
+            strategy.cap_max = min(most, strategy.cap_max + cfg.grow_per_view * len(fresh))
+            sampler.add(fresh)
+        if seeds:
+            points = torch.from_numpy(np.concatenate([found[0] for found in seeds]))
+            colours = torch.from_numpy(np.concatenate([found[1] for found in seeds]))
+            sizes = torch.from_numpy(np.concatenate([found[2] for found in seeds]))
+            count = len(points)
+            append_splats(splats, optimizers, {
+                "means": points,
+                "scales": torch.log(sizes.clamp_min(1e-7))[:, None].repeat(1, 3),
+                "quats": torch.rand((count, 4)),
+                # Faint to begin with: one that lands in front of something built shows
+                # in the photos of that, and is trained away sooner the fainter it is.
+                "opacities": torch.logit(torch.full((count,), 0.2)),
+                "sh0": ((colours - 0.5) / SH_C0)[:, None, :],
+                "shN": torch.zeros((count, splats["shN"].shape[1], 3)),
+            })
+            self.views["seeded"] += count
+        self.views["photos"] = len(scene.images)
+        self.views["full"] = len(scene.images) >= cfg.max_views  # no more photos taken
+        self.views["at_cap"] = len(splats["means"]) >= most  # no more room for new places
+        self.scene_info["images"] = len(scene.images)
+        self.count = len(splats["means"])
+        print(f"[run {self.run}] step {step}: {len(arrived)} more photos ({len(fresh)} to train on), "
+              f"{seeded} Gaussians to start from, now {schedule.total} steps", flush=True)
+        return torch.linalg.inv(scene.camtoworlds)
 
     def _train(self):
         cfg = self.cfg
         torch.manual_seed(42)
         scene: Scene = self.loader(cfg)
+        # More photos can join a scan that is in the headset's own coordinates, trained
+        # with the strategy that keeps to a number of Gaussians.
+        grow = cfg.grow and cfg.strategy == "mcmc" and scene.transform is not None
+        if grow:
+            # The loader keeps the scene to use again: add to a copy, not to that.
+            scene = replace(scene, images=list(scene.images), names=list(scene.names),
+                            train_idx=list(scene.train_idx), val_idx=list(scene.val_idx))
+        self.views["growing"] = grow
+        self.views["photos"] = len(scene.images)
         self.scene_info = {
             "name": scene.name, "images": len(scene.images),
             "center": scene.center, "radius": scene.radius, "up": scene.up,
@@ -522,11 +714,12 @@ class Session:
             "anchored": scene.anchored,
         }
         splats, optimizers = create_splats(scene, cfg)
+        schedule = Schedule(cfg.max_steps, cfg.steps_per_view)
         mcmc = cfg.strategy == "mcmc"
         if mcmc:
             # Grow every 50 steps so the cap is reached well before the end of a short run.
             strategy = MCMCStrategy(cap_max=cfg.cap, refine_every=50,
-                                    refine_stop_iter=int(cfg.max_steps * 0.85))
+                                    refine_stop_iter=schedule.refine_stop)
             strategy.check_sanity(splats, optimizers)
             strategy_state = strategy.initialize_state()
         else:
@@ -534,10 +727,13 @@ class Session:
                                        reset_every=3000)
             strategy.check_sanity(splats, optimizers)
             strategy_state = strategy.initialize_state(scene_scale=scene.scene_scale)
-        scheduler = torch.optim.lr_scheduler.ExponentialLR(
-            optimizers["means"], gamma=0.01 ** (1.0 / cfg.max_steps)
-        )
+        # The positions' learning rate falls to 1% over the run (Schedule).
+        means_lr = optimizers["means"].param_groups[0]["lr"]
         viewmats = torch.linalg.inv(scene.camtoworlds)
+        sampler = ViewSampler(scene.train_idx, lambda n: torch.randperm(n).tolist(),
+                              visits=max(cfg.steps_per_view // 2, 1))
+        split = MomentSplit(scene.names)
+        rng = np.random.default_rng(0)
 
         self.started = time.time()
         self.state = "training"
@@ -551,17 +747,42 @@ class Session:
 
         loss_ema = None
         tick, tick_step = time.time(), 0
-        order = []
-        for step in range(cfg.max_steps):
+        step = 0
+        while True:
             if self.stop_flag:
-                self.state = "stopped"
+                if self.state != "done":
+                    self.state = "stopped"
                 return
-            if not order:
-                order = [scene.train_idx[j] for j in torch.randperm(len(scene.train_idx))]
-            i = order.pop()
+            if grow and self.incoming:
+                viewmats = self._take_in(scene, splats, optimizers, strategy, schedule,
+                                         sampler, split, step, rng)
+            if step >= schedule.total:
+                if self.state != "done":
+                    self.final = self._final(scene, splats, viewmats)
+                    self.finished = time.time()
+                    self.state = "done"
+                    self._close_recorder(keep=True)
+                    with self.cond:
+                        self.cond.notify_all()
+                if not grow:
+                    return
+                # Finished, unless more photos come: then the run is taken up again.
+                with self.cond:
+                    if not self.incoming and not self.stop_flag:
+                        self.cond.wait(0.5)
+                continue
+            if self.state == "done":
+                self.started += time.time() - self.finished  # the wait is not training time
+                self.finished, self.final = None, None
+                self.state = "training"
+                tick, tick_step = time.time(), step
+
+            i = sampler.next()
             pixels = scene.images[i][None].float() / 255.0
             height, width = pixels.shape[1:3]
             sh_degree = min(step // 1000, cfg.sh_degree)
+            for group in optimizers["means"].param_groups:
+                group["lr"] = means_lr * schedule.factor(step)
 
             renders, alphas, info = rasterization(
                 means=splats["means"], quats=splats["quats"],
@@ -588,11 +809,11 @@ class Session:
             for optimizer in optimizers.values():
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
-            scheduler.step()
             if mcmc:
+                # The noise it adds to positions goes by the rate the next step will use.
                 strategy.step_post_backward(
                     params=splats, optimizers=optimizers, state=strategy_state,
-                    step=step, info=info, lr=scheduler.get_last_lr()[0],
+                    step=step, info=info, lr=means_lr * schedule.factor(step + 1),
                 )
             else:
                 strategy.step_post_backward(
@@ -600,7 +821,8 @@ class Session:
                     step=step, info=info, packed=False,
                 )
 
-            done = step + 1
+            step += 1
+            done = step
             if done % 10 == 0:
                 value = loss.item()
                 loss_ema = value if loss_ema is None else 0.9 * loss_ema + 0.1 * value
@@ -611,7 +833,8 @@ class Session:
                 now = time.time()
                 self.steps_per_sec = (done - tick_step) / max(now - tick, 1e-6)
                 tick, tick_step = now, done
-            final = done == cfg.max_steps
+            # The last step, unless photos are waiting that will make the run longer.
+            final = done >= schedule.total and not (grow and self.incoming)
             boundary = done % cfg.stream_every == 0
             if boundary and cfg.pace and not final:
                 # Hold training until a viewer is ready for this frame (at most 5 s).
@@ -627,9 +850,6 @@ class Session:
                 if final or done % 100 == 0:  # two extra renders, so not on every frame
                     psnr = self._psnr(scene, splats, viewmats)
                 self._publish(done, splats, self.loss, psnr, live)
-        self.final = {"psnr": self._psnr(scene, splats, viewmats, every=True),
-                      "views": len(scene.val_idx), "trained_on": len(scene.train_idx)}
-        self.state = "done"
 
 
 # ----------------------------------------------------------------------------- http
@@ -696,7 +916,7 @@ class App:
                 raise KeyError(f"Unknown scene {cfg.scene!r}; have {list(scenes)}")
             self.runs += 1
             self.session = Session(cfg, self._load, self.runs, lambda: self.viewers,
-                                   self.runs_dir)
+                                   self.runs_dir, Path(scenes[cfg.scene]) / "more")
             self.session.thread.start()
             return self.session
 
@@ -881,6 +1101,12 @@ def make_handler(app: App):
                     session = app.start(options)
                     return self._json({"ok": True, "run": session.run,
                                        "config": asdict(session.cfg)})
+                if url.path == "/api/views":
+                    # More photos for the scan that is training (Session.add_views).
+                    session = app.session
+                    if session is None or session.cfg.scene != options.get("scene"):
+                        return self._json({"ok": False, "error": "that scene is not training"})
+                    return self._json(session.add_views(options.get("views", [])))
                 if url.path == "/api/stop":
                     if app.session:
                         app.session.stop()
