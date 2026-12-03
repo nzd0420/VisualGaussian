@@ -1,5 +1,14 @@
-# Your own machine names and paths (copy local.env.example)
+# Your own machine names, addresses and access token (copy local.env.example).
+# The repository is meant to be public: nothing that names a server or lets someone in
+# belongs in it. scripts/hooks/pre-push refuses a push that carries any of them.
 scripts/local.env
+*.env
+!*.env.example
+*.pem
+*.key
+*.p12
+*.keystore
+*.jks
 
 # Data made while running: scans, recorded runs, logs
 captures/
@@ -30,6 +39,8 @@ app/Logs/
 app/UserSettings/
 app/obj/
 app/Build/
+*.apk
+*.aab
 app/.vscode/
 app/*.csproj
 app/*.sln

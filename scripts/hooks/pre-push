@@ -1,0 +1,54 @@
+#!/bin/sh
+# Refuses a push that would publish this computer's own secrets: the access token, and
+# the addresses of the server, as they stand in the two untracked settings files
+# (scripts/local.env and app/Assets/Resources/darkroom.json). Looks at every commit about
+# to be sent, not only the newest, since a later commit that removes a secret leaves it in
+# the history.
+#
+# Turn it on once in each clone:
+#
+#     git config core.hooksPath scripts/hooks
+#
+# git push --no-verify skips it; do not.
+root=$(git rev-parse --show-toplevel)
+secrets=$(mktemp)
+trap 'rm -f "$secrets"' EXIT
+{
+  # ACCESS_TOKEN and the hosts in CLOUD_URL, CLOUD_HOST and GPU_HOST, commented out or not
+  if [ -f "$root/scripts/local.env" ]; then
+    sed -n -E 's/^#? *ACCESS_TOKEN=//p' "$root/scripts/local.env"
+    sed -n -E 's/^#? *(CLOUD_URL|CLOUD_HOST|GPU_HOST)=//p' "$root/scripts/local.env" \
+      | sed -E 's#^[a-z]+://##; s#^[^@/]*@##; s#[:/].*$##'
+  fi
+  if [ -f "$root/app/Assets/Resources/darkroom.json" ]; then
+    sed -n -E 's/.*"token" *: *"([^"]*)".*/\1/p' "$root/app/Assets/Resources/darkroom.json"
+    sed -n -E 's/.*"server" *: *"([^"]*)".*/\1/p' "$root/app/Assets/Resources/darkroom.json" \
+      | sed -E 's#^[a-z]+://##; s#[:/].*$##'
+  fi
+} | tr -d '"\r' | awk 'length($0) >= 8 && $0 !~ /[<>]/ && $0 !~ /example\.com$/ && $0 != "localhost"' | sort -u > "$secrets"
+[ -s "$secrets" ] || exit 0
+
+zero=0000000000000000000000000000000000000000
+found=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue  # deleting a branch sends nothing
+  if [ "$remote_sha" = "$zero" ]; then
+    range="$local_sha --not --remotes"    # a new branch: whatever no remote has yet
+  else
+    range="$remote_sha..$local_sha"
+  fi
+  while read -r secret; do
+    # -S finds commits that add or remove the text: either way it is in what is sent.
+    hit=$(git log --format=%h -S"$secret" $range | head -3 | tr '\n' ' ')
+    if [ -n "$hit" ]; then
+      found=1
+      shown=$(printf %s "$secret" | cut -c1-4)
+      echo "pre-push: $local_ref carries a secret from this computer's settings ($shown...) in: $hit" >&2
+    fi
+  done < "$secrets"
+done
+if [ "$found" = 1 ]; then
+  echo "pre-push: nothing was pushed. Take it out of those commits (not just the newest) first." >&2
+  exit 1
+fi
+exit 0
