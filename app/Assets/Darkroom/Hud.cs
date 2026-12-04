@@ -88,8 +88,10 @@ namespace Darkroom
                 string showing = viewer == null || !viewer.HasScene ? "no scene: the real room"
                     : viewer.Table ? "table top"
                     : controls != null && !controls.WantsReconstruction ? "the real room" : "reconstruction";
-                string scan = scanner == null || scanner.State == Scanner.Phase.Idle ? ""
-                    : $"   {scanner.State} {scanner.Photos} photos ({scanner.Sent} sent) {scanner.ServerStep}";
+                string scan = scanner == null ? ""
+                    : scanner.State != Scanner.Phase.Idle ? $"   {scanner.State} {scanner.Photos} photos ({scanner.Sent} sent) {scanner.ServerStep}"
+                    : scanner.Adding ? $"   adding: {scanner.MoreTaken} taken, {scanner.MoreSent} sent, {scanner.Added} in the training"
+                    : "";
                 Debug.Log($"[darkroom] {fps:F0} fps of {refresh:F0}   worst frame {worstShown:F0} ms   "
                     + $"cpu {cpuMs:F1} ms   gpu {gpuMs:F1} ms | "
                     + (cloud == null ? "no scene" : $"{cloud.Drawn:N0} of {cloud.Count:N0} Gaussians   "
@@ -161,12 +163,23 @@ namespace Darkroom
                     rows.Add(Panel.Row.Bar((float)shown.step / max));
                     rows.Add(Panel.Row.Text(Settings.Say("Gaussians", "高斯数量"), $"{shown.gaussians:N0}"));
                     if (shown.psnr > 0f) rows.Add(Panel.Row.Text("PSNR", $"{shown.psnr:F1} dB"));
+                    if (scanner != null && scanner.Adding)
+                    {
+                        rows.Add(Panel.Row.Text(Settings.Say("Photos added", "补拍加入"),
+                            Settings.WalkOn ? $"{scanner.Added}" : Settings.Say($"{scanner.Added}, paused", $"{scanner.Added},已暂停")));
+                    }
+                    else if (scanner != null && scanner.AddingEnded.Length > 0)
+                    {
+                        rows.Add(Panel.Row.Text(Settings.Say("No more photos", "不再补拍"), scanner.AddingEnded, dim: true));
+                    }
                     string showing = viewer.Table ? Settings.Say("Table top", "桌面全息")
                         : controls != null && !controls.WantsReconstruction ? Settings.Say("The real room", "真实房间")
                         : Settings.Say("Reconstruction", "重建结果");
                     rows.Add(Panel.Row.Text(Settings.Say("Showing", "当前显示"), showing));
                     if (!connected) rows.Add(Panel.Row.Text(Settings.Say("Server", "服务器"), LinkWords(viewer), dim: true));
-                    footer = Settings.Say("B/Y: real room or reconstruction\nMenu button: menu", "B/Y:真实房间 / 重建\n菜单键:菜单");
+                    footer = scanner != null && scanner.Adding && Settings.WalkOn
+                        ? Settings.Say("Walk on: new places are added by themselves\nB/Y: real room or reconstruction", "继续走:新地方会自动加入\nB/Y:真实房间 / 重建")
+                        : Settings.Say("B/Y: real room or reconstruction\nMenu button: menu", "B/Y:真实房间 / 重建\n菜单键:菜单");
                 }
                 else
                 {

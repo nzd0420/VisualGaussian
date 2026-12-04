@@ -12,6 +12,13 @@ checks in a row, or as soon as the launcher exits, it ends the whole process tre
 starts it again. Ports already held by an earlier backend are freed first. Its log is
 logs/always_on.log; the backend's own output goes to logs/run_local.log and logs/server.log.
 
+It also keeps this copy of the project up to date: once a minute it asks GitHub whether
+the branch checked out here has moved on, and if it has, and nothing is being scanned or
+trained, it takes the new commits (fast-forward only: a copy with changes of its own is
+left as it is, and the log says so) and starts the backend again on them. So pushing to
+that branch is all it takes to change what this computer runs. `run --no-update` leaves
+the code alone.
+
 Run install with the darkroom environment's python.exe: the file it puts in the Startup
 folder calls that interpreter by its full path, with no `conda activate`.
 """
@@ -19,6 +26,7 @@ import argparse
 import csv
 import ctypes
 import importlib.util
+import json
 import logging
 import msvcrt
 import os
@@ -26,6 +34,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -35,6 +44,8 @@ LOGS = ROOT / "logs"
 PORTS = (6006, 8765)  # the viewer (what the public address points at), the training server
 CHECK_EVERY = 30  # seconds
 MISSES = 3  # failed checks in a row before a restart
+UPDATE_EVERY = 60  # seconds between looks at GitHub
+QUIET_FOR = 600  # seconds a finished run is left on show before the backend is restarted
 STARTUP_FILE = (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu"
                 / "Programs" / "Startup" / "darkroom-always-on.cmd")
 
@@ -133,7 +144,83 @@ def start():
     return backend
 
 
-def watch(backend) -> str:
+def git(*arguments, timeout=60) -> str:
+    """git's answer, or an error: it is never left waiting for a password."""
+    done = subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, text=True,
+                          errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    if done.returncode:
+        raise RuntimeError(f"git {' '.join(arguments)}: {(done.stderr or done.stdout).strip()[:300]}")
+    return done.stdout.strip()
+
+
+class Updates:
+    """Follows the branch checked out here on GitHub (see the top of this file)."""
+
+    def __init__(self, wanted: bool):
+        self.wanted = wanted
+        self.looked = 0.0
+        self.said = ""  # the last thing logged, so that it is said once and not every minute
+        self.quiet_since = None  # when the training server was first seen with a finished run
+        self.changed_watchdog = False
+
+    def _say(self, words: str):
+        if words != self.said:
+            log.info("%s", words)
+            self.said = words
+
+    def _busy(self) -> str:
+        """What is going on that a restart would spoil, or nothing."""
+        frames = [folder.stat().st_mtime for folder in (ROOT / "captures").glob("*/frames")]
+        if frames and time.time() - max(frames) < 180:
+            return "photos of a scan are arriving"
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{PORTS[1]}/api/status", timeout=5) as reply:
+                state = json.loads(reply.read()).get("state", "")
+        except (OSError, ValueError):
+            return "the training server does not say what it is doing"
+        if state in ("loading", "training"):
+            self.quiet_since = None
+            return "a scene is training"
+        if state != "idle":  # a finished run: someone may still be looking at it
+            self.quiet_since = self.quiet_since or time.monotonic()
+            if time.monotonic() - self.quiet_since < QUIET_FOR:
+                return "a scene was trained a moment ago"
+        return ""
+
+    def taken(self) -> str:
+        """Take what is new on GitHub, if there is anything and nothing is in the way.
+        Returns what was done, for the log, or nothing."""
+        if not self.wanted or time.monotonic() - self.looked < UPDATE_EVERY:
+            return ""
+        self.looked = time.monotonic()
+        try:
+            here = git("rev-parse", "HEAD")
+            git("fetch", "--quiet", "--no-tags")
+            there = git("rev-parse", "@{upstream}")
+            if here == there:
+                self.said = ""
+                return ""
+            if subprocess.run(["git", "merge-base", "--is-ancestor", here, there], cwd=ROOT).returncode:
+                self._say("GitHub has other commits than this copy, which has some of its own: "
+                          "not updating (git status will show)")
+                return ""
+            busy = self._busy()
+            if busy:
+                self._say(f"New commits on GitHub ({there[:7]}); waiting to take them: {busy}")
+                return ""
+            self.changed_watchdog = bool(git("diff", "--name-only", here, there, "--", "scripts/always_on.py"))
+            git("merge", "--ff-only", "--quiet", there)
+            return f"updated from {here[:7]} to {there[:7]}"
+        except FileNotFoundError:
+            self.wanted = False
+            self._say("git is not on the PATH: the code is not kept up to date")
+        except (RuntimeError, subprocess.SubprocessError, OSError) as error:
+            self._say(f"Could not look for updates: {error}")
+        return ""
+
+
+def watch(backend, updates) -> str:
     """Return, with the reason, once the backend needs starting again."""
     misses, up = 0, False
     while True:
@@ -146,6 +233,9 @@ def watch(backend) -> str:
             if not up:
                 log.info("Backend is up: ports %s answer", ", ".join(map(str, PORTS)))
             misses, up = 0, True
+            update = updates.taken()
+            if update:
+                return update
             continue
         misses += 1
         log.warning("Check %d/%d: nothing answers on port %s", misses, MISSES, ", ".join(map(str, down)))
@@ -163,7 +253,7 @@ def keep_awake():
         log.warning("SetThreadExecutionState failed: Windows may still sleep when idle")
 
 
-def run():
+def run(update: bool = True):
     check_environment()
     LOGS.mkdir(exist_ok=True)
     lock = open(LOGS / "always_on.lock", "wb")
@@ -175,15 +265,17 @@ def run():
                         handlers=[RotatingFileHandler(LOGS / "always_on.log", maxBytes=1_000_000,
                                                       backupCount=3, encoding="utf-8"),
                                   logging.StreamHandler()])
-    log.info("Watchdog started (PID %d)", os.getpid())
+    log.info("Watchdog started (PID %d)%s", os.getpid(),
+             "" if update else "; not keeping the code up to date")
     keep_awake()
     backend = None
+    updates = Updates(update)
     try:
         while True:
             try:
                 clear_ports()
                 backend, began = start(), time.monotonic()
-                reason = watch(backend)
+                reason = watch(backend, updates)
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 reason, began = str(error), time.monotonic()
                 log.error("%s", reason)
@@ -192,6 +284,13 @@ def run():
                     kill_tree(backend.pid)
                 backend.wait()
                 backend = None  # an exited launcher may leave children: clear_ports() ends them
+            if updates.changed_watchdog:
+                # This file itself is new: hand over to a fresh copy of it, in this window.
+                log.warning("The watchdog was updated: starting the new one (%s)", reason)
+                clear_ports()
+                lock.close()
+                subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run"], cwd=ROOT)
+                return
             # Retry at once after a long run; wait a while when it fails straight away.
             pause = 2 if time.monotonic() - began > 120 else CHECK_EVERY
             log.warning("Starting again in %d s: %s", pause, reason)
@@ -209,7 +308,13 @@ def main():
         sys.exit("always_on.py is for Windows")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].replace("\n", " "))
     parser.add_argument("action", choices=["install", "uninstall", "run"])
-    {"install": install, "uninstall": uninstall, "run": run}[parser.parse_args().action]()
+    parser.add_argument("--no-update", action="store_true",
+                        help="with run: do not take new commits from GitHub")
+    args = parser.parse_args()
+    if args.action == "run":
+        run(update=not args.no_update)
+    else:
+        {"install": install, "uninstall": uninstall}[args.action]()
 
 
 if __name__ == "__main__":

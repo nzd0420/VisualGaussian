@@ -286,6 +286,13 @@ namespace Darkroom
                     ready || phase != Scanner.Phase.Idle ? "" : Settings.Say("no connection", "未连接"),
                     () => { Close(); scanner.Request(); }, dim: !ready);
             }
+            // Photos taken by themselves while the scene trains, wherever the wearer goes
+            // that has none. Off, a scan stays what it was when the trigger finished it.
+            bool adding = scanner != null && scanner.Adding;
+            Add(Settings.Say("Add photos as I walk on", "边走边补拍"),
+                !Settings.WalkOn ? off
+                    : adding ? Settings.Say($"on, {scanner.Added} added", $"开,已加入 {scanner.Added} 张") : on,
+                () => Settings.WalkOn = !Settings.WalkOn);
             bool wantsScene = controls != null && controls.WantsReconstruction;
             Add(wantsScene ? Settings.Say("Show the real room", "显示真实房间") : Settings.Say("Show the reconstruction", "显示重建结果"),
                 "", () => controls.ToggleView(), dim: !has || table);

@@ -250,6 +250,13 @@ three failed checks in a row or as soon as it exits. While it runs, Windows does
 sleep when idle. Its log is `logs/always_on.log`; `python scripts/always_on.py uninstall`
 removes it. It runs only while you are signed in: after a restart, sign in once.
 
+It also keeps the code up to date. Once a minute it asks GitHub whether the branch checked
+out there has moved on. If it has, and no scan is arriving and no scene is training (a
+finished one is left on show for ten minutes), it takes the new commits, fast-forward
+only, and starts the backend again on them: pushing to that branch is all it takes to
+change what the computer runs. A copy with commits or conflicting changes of its own is
+left as it is, and the log says so. `always_on.py run --no-update` leaves the code alone.
+
 On the RTX 4060 Laptop GPU, `synthetic_scan.py` through the Funnel address (40 photos,
 1500 steps) trained at 42 steps a second in about 0.6 GB of GPU memory, to 15.4 dB on the
 held-out views; all 76 frames arrived as they were made, a median 0.44 s apart.
@@ -384,6 +391,20 @@ size where it was scanned, never one over the other.
 | B / Y | Switch between the real room and the reconstruction, fading through black |
 | Thumbstick press | Reset: stop training and forget the scene |
 | Menu button (left controller) | Open and close the menu |
+
+**Walking on.** Once the scan is training you can walk on, into a room it did not cover,
+and press nothing. Wherever your head sees the place from somewhere no photo was taken
+(none within 0.3 m that looks within 15 degrees of the same way), the app takes one, at
+most two pairs a second, and a small mark flashes at the lower right of the view. Each
+goes to the server with the piece of the head's path around it; the server gives it its
+pose in the scan's own coordinates and adds it to the run in progress. Where the photo
+sees nothing built yet, new Gaussians are started along its rays; every photo to train on
+makes the run 30 steps longer and allows 600 more Gaussians, up to twice the number set.
+So the scene grows where you go, while the first room keeps training. Looking round the
+room already scanned takes almost nothing, and standing still or walking back takes
+nothing twice. It works after the run has finished too: it is taken up again. "Add photos
+as I walk on" in the menu turns it off and on, and the status panel counts the photos
+added. A server from before this was written is noticed and simply not sent any.
 
 What the app says is on panels with a dark background, so that it reads against the real
 room, the black and the Gaussians alike. The status panel shows what is going on and how
@@ -530,6 +551,7 @@ Training server:
 |---|---|
 | `GET /api/status` | State, step, Gaussian count, loss, and per-frame history |
 | `POST /api/start` | `{"scene": "...", "max_steps": 7000, "cap": 300000, "pace": false, "record": false}` |
+| `POST /api/views` | `{"scene": "...", "views": [...]}`: more photos, with their poses, for the run in progress (started with `"grow": true`) |
 | `POST /api/stop` | Stop the current run |
 | `POST /api/reset` | Stop, and drop the run so viewers have nothing left to show |
 | `GET /api/stream?id=V` | Frame stream for viewer `V` |
@@ -541,7 +563,8 @@ Training server:
 | Route | What it does |
 |---|---|
 | `POST /scan/frame?id=&side=&n=&t=&w=&h=` | One photo of a scan (JPEG body) |
-| `POST /scan/finish?id=` | The head pose history; starts conversion, upload and training |
+| `POST /scan/finish?id=` | The head pose history; starts conversion, upload and training (`"topup": true` in its options: more photos may follow) |
+| `POST /scan/path?id=` | While that scan trains: a piece of the head's path, `{"poses": [...]}`. Photos sent since with `/scan/frame` get their poses from it and join the run; answers how many have |
 | `GET /scan/status`, `POST /scan/reset` | Where the scan is in that pipeline; forget it |
 | `GET /recordings/NAME.lspl` | A local recording, for playback |
 | `POST /mirror/frame` | One JPEG of the headset's view; answers whether anyone is watching |

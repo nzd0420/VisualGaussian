@@ -27,6 +27,12 @@ namespace Darkroom
     /// (x right, y up, z towards the viewer). Unity's are x right, y up, z forward, so z is
     /// flipped on the way out. Because the head's path is in this session's own tracking
     /// space, the trained scene comes back standing where the real things are.
+    ///
+    /// Once the scene is training the wearer can walk on, into a room the scan did not
+    /// cover, and need press nothing: wherever the head sees the place from somewhere no
+    /// photo was taken, the app takes one, and sends it with the piece of the head's path
+    /// around it (POST /scan/path, about once a second). The server gives each its pose
+    /// and adds it to the run in progress, so the scene grows where the wearer goes.
     /// </summary>
     public sealed class Scanner : MonoBehaviour
     {
@@ -46,6 +52,15 @@ namespace Darkroom
         // stays within 0.2 dB of that from 12 to 42 ms (15.4 dB at 0, 16.05 at 30, 15.1 at 60).
         const float LatencyMs = 27f;
 
+        // Photos added while the scene trains.
+        const float MoreEveryMs = 500f;  // between photos: two pairs a second at most
+        const float NewViewMetres = 0.3f; // a view is new if no photo was taken this near
+        const float NewViewDegrees = 15f; // ... looking this nearly the same way
+        const int MaxBehind = 12;         // photos not yet sent: more than this, take none
+        const float PieceEveryMs = 1000f; // between pieces of the head's path
+        const float PieceForMs = 6000f;   // after a photo, pieces go on being sent this long
+        const float PathKeptMs = 1500f;   // of the head's path, while no photo needs it
+
         static readonly string[] CameraPermissions =
             { "horizonos.permission.HEADSET_CAMERA", "android.permission.CAMERA" };
 
@@ -63,7 +78,7 @@ namespace Darkroom
         readonly List<double[]> poses = new List<double[]>();
         // A picture waits here to be converted, one a frame: converting takes a few
         // milliseconds of the main thread, and two at once would cost a frame.
-        readonly Queue<(int side, XRCpuImage image)> taken = new Queue<(int, XRCpuImage)>();
+        readonly Queue<(int side, XRCpuImage image, bool more)> taken = new Queue<(int, XRCpuImage, bool)>();
         // Taking photos does not wait for the link: they queue here and go out behind.
         readonly ConcurrentQueue<Photo> encoded = new ConcurrentQueue<Photo>();
         readonly Queue<Photo> waiting = new Queue<Photo>();
@@ -84,7 +99,40 @@ namespace Darkroom
             public string query;
             public byte[] jpeg;
             public int tries;
+            public bool more;      // added while the scene trains, not part of the scan
+            public int generation; // of the scan it was taken for
         }
+
+        // Counts the scans begun or given up, so that a photo still being encoded or sent
+        // when its scan ends is known for a stray and dropped.
+        int generation;
+
+        // Where the head was at each photo, and which way it looked: what has been covered.
+        readonly List<(Vector3 position, Vector3 forward)> views = new List<(Vector3, Vector3)>();
+        bool asking;          // the server is being asked whether this scan takes more photos
+        UnityWebRequest moreRequest;
+        byte[] moreBody;      // the piece of path on its way, kept until it has arrived
+        double moreAt, moreUntil, flashUntil, addingAt;
+        int moreTries;
+        Transform flash;
+
+        [Serializable]
+        class MoreReport
+        {
+            public bool open;
+            public int added, waiting, dropped;
+            public string reason = "";
+        }
+
+        /// <summary>The scan is training and the server takes more photos for it.</summary>
+        public bool Adding { get; private set; }
+        /// <summary>Photos taken since the scan was finished, and how many of them have
+        /// reached the server, and how many are now in the training.</summary>
+        public int MoreTaken { get; private set; }
+        public int MoreSent { get; private set; }
+        public int Added { get; private set; }
+        /// <summary>Why no more photos are added, when the server has said so.</summary>
+        public string AddingEnded { get; private set; } = "";
 
         public Phase State { get; private set; } = Phase.Idle;
         public int Photos { get; private set; }
@@ -116,6 +164,7 @@ namespace Darkroom
         UnityWebRequest pathRequest;
         byte[] pathBody;
         int pathTries;
+        bool askMore; // the scan was sent asking that photos can be added while it trains
         public bool TooFast => Turning > MaxTurn;
         public bool Full => Photos >= Settings.MaxPhotos;
 
@@ -157,6 +206,30 @@ namespace Darkroom
             });
             markerMesh.SetIndices(new[] { 0, 1, 1, 2, 2, 3, 3, 0, 0, 4, 1, 4, 2, 4, 3, 4 },
                 MeshTopology.Lines, 0);
+            // The same shape at the edge of the view, for an instant, says a photo was
+            // added: the only sign there is, as nothing was pressed to take it.
+            flash = new GameObject("Photo added").transform;
+            flash.gameObject.AddComponent<MeshFilter>().sharedMesh = markerMesh;
+            var drawn = flash.gameObject.AddComponent<MeshRenderer>();
+            drawn.sharedMaterial = markerMaterial;
+            drawn.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            drawn.receiveShadows = false;
+            flash.gameObject.SetActive(false);
+        }
+
+        void Flash()
+        {
+            Transform head = Camera.main != null ? Camera.main.transform : null;
+            bool lit = Adding && head != null && markerMaterial != null && NowMs < flashUntil;
+            if (flash.gameObject.activeSelf != lit) flash.gameObject.SetActive(lit);
+            if (!lit) return;
+            if (flash.parent != head)
+            {
+                flash.SetParent(head, false);
+                flash.localPosition = new Vector3(0.17f, -0.13f, 0.6f); // low on the right
+                flash.localRotation = Quaternion.identity;
+                flash.localScale = Vector3.one * 0.8f;
+            }
         }
 
         void Mark()
@@ -269,8 +342,8 @@ namespace Darkroom
                 return;
             }
             viewer.ForgetScene(); // the real room has to be visible to scan it
-            scanId = "scan-" + DateTime.Now.ToString("HHmmss", CultureInfo.InvariantCulture);
             Clear();
+            scanId = "scan-" + DateTime.Now.ToString("HHmmss", CultureInfo.InvariantCulture);
             State = Phase.Scanning;
             Debug.Log($"[darkroom] scan {scanId} started");
         }
@@ -286,12 +359,6 @@ namespace Darkroom
         {
             if (State != Phase.Idle) Debug.Log($"[darkroom] scan {scanId} abandoned while {State}");
             Clear();
-            foreach (var (request, _) in sending)
-            {
-                request.Abort();
-                request.Dispose();
-            }
-            sending.Clear();
             // The head's path too: left to arrive late it would start training a scan that
             // was given up, over whatever is being done by then.
             if (pathRequest != null)
@@ -310,7 +377,20 @@ namespace Darkroom
             poses.Clear();
             DropTaken();
             waiting.Clear();
+            // Photos on their way belong to what is being cleared: one arriving later
+            // would be counted for the scan that comes next.
+            foreach (var (request, _) in sending)
+            {
+                request.Abort();
+                request.Dispose();
+            }
+            sending.Clear();
+            generation++;
             photoTimes.Clear();
+            views.Clear();
+            StopAdding("");
+            AddingEnded = "";
+            MoreTaken = MoreSent = Added = 0;
             Photos = Sent = Lost = 0;
             freshAt = NowMs;
             sendAfter = 0.0;
@@ -331,14 +411,19 @@ namespace Darkroom
             // Shown while a scan is being made and prepared; gone once its scene is there.
             if (markers != null) markers.gameObject.SetActive(State != Phase.Idle || !viewer.HasScene);
             NotePose();
-            if (State == Phase.Scanning && !Full && !TooFast && taken.Count == 0
-                && encoding < MaxEncoding && NowMs - photoAt >= EveryMs)
+            bool due = State == Phase.Scanning ? !Full && NowMs - photoAt >= EveryMs : WantsMore();
+            if (due && !TooFast && taken.Count == 0 && encoding < MaxEncoding)
             {
+                // While photos are only now and then asked for, a long time with none is
+                // no sign that the cameras have stopped.
+                if (State != Phase.Scanning && NowMs - photoAt > StaleMs) freshAt = NowMs;
                 photoAt = NowMs;
                 Guard("taking a photo", Photograph);
             }
             if (taken.Count > 0) Guard("converting a photo", ConvertOne);
             Send();
+            AddPath();
+            Flash();
             bool idle = taken.Count == 0 && encoding == 0 && waiting.Count == 0 && sending.Count == 0;
             if (State == Phase.Sending && idle) SendPath();
             if (State == Phase.Preparing)
@@ -379,7 +464,12 @@ namespace Darkroom
             lastRotation = q;
             lastPoseMs = now;
             // WebXR's axes: z towards the viewer. Mirroring z also reverses a rotation's sense.
-            if (State == Phase.Scanning) poses.Add(new double[] { now, p.x, p.y, -p.z, -q.x, -q.y, q.z, q.w });
+            if (State == Phase.Scanning || Adding || asking)
+            {
+                // A path that cannot be sent is not kept for ever.
+                if (State != Phase.Scanning && poses.Count > 20000) poses.RemoveRange(0, 10000);
+                poses.Add(new double[] { now, p.x, p.y, -p.z, -q.x, -q.y, q.z, q.w });
+            }
         }
 
         // ---- photos
@@ -415,6 +505,13 @@ namespace Darkroom
             {
                 freshAt = NowMs;
                 if (Note.StartsWith("the cameras", StringComparison.Ordinal)) Note = "";
+                Transform head = Camera.main != null ? Camera.main.transform : null;
+                if (head != null) views.Add((head.position, head.forward));
+                if (State != Phase.Scanning)
+                {
+                    moreUntil = NowMs + PieceForMs;
+                    flashUntil = NowMs + 250.0;
+                }
                 return;
             }
             // Nothing new. After the headset has slept the cameras can stay silent until
@@ -451,13 +548,13 @@ namespace Darkroom
                 return;
             }
             lastStamp[side] = image.timestamp;
-            taken.Enqueue((side, image));
+            taken.Enqueue((side, image, State != Phase.Scanning));
             if (side == 0) Mark();
         }
 
         void ConvertOne()
         {
-            var (side, image) = taken.Dequeue();
+            var (side, image, more) = taken.Dequeue();
             using (image)
             {
                 var cameras = cameraManager.subsystem as MetaOpenXRCameraSubsystem;
@@ -506,10 +603,15 @@ namespace Darkroom
                                  : " no intrinsics;")
                         + $" sent as {width}x{height}; converted in {ms:F1} ms; clock: {imageClock}");
                 }
-                Photos++;
-                photoTimes.Add(takenAt - LatencyMs);
+                if (more) MoreTaken++;
+                else
+                {
+                    Photos++;
+                    photoTimes.Add(takenAt - LatencyMs);
+                }
                 encoding++;
                 string path = query.ToString();
+                int taking = generation;
                 Task.Run(() =>
                 {
                     byte[] jpeg = null;
@@ -522,7 +624,7 @@ namespace Darkroom
                     {
                         Debug.LogWarning($"[darkroom] a photo could not be encoded: {error.Message}");
                     }
-                    encoded.Enqueue(new Photo { query = path, jpeg = jpeg });
+                    encoded.Enqueue(new Photo { query = path, jpeg = jpeg, more = more, generation = taking });
                 });
             }
         }
@@ -565,9 +667,11 @@ namespace Darkroom
             while (encoded.TryDequeue(out var photo))
             {
                 encoding--;
-                if (State == Phase.Idle) continue; // the scan was given up meanwhile
-                if (photo.jpeg == null) Photos--; // never became a photo
-                else waiting.Enqueue(photo);
+                if (photo.generation != generation) continue; // its scan was given up meanwhile
+                if (photo.more ? !Adding : State == Phase.Idle) continue;
+                if (photo.jpeg != null) waiting.Enqueue(photo);
+                else if (photo.more) MoreTaken--; // never became a photo
+                else Photos--;
             }
             for (int i = sending.Count - 1; i >= 0; i--)
             {
@@ -576,8 +680,17 @@ namespace Darkroom
                 // 400 is the server saying it has this photo already: an earlier try arrived.
                 if (request.result == UnityWebRequest.Result.Success || request.responseCode == 400)
                 {
-                    Sent++;
-                    if (Sent == 1) Debug.Log("[darkroom] the first photo has reached the server");
+                    if (Note.StartsWith("the server cannot", StringComparison.Ordinal)) Note = "";
+                    if (photo.more)
+                    {
+                        MoreSent++;
+                        moreUntil = NowMs + PieceForMs; // its pose comes with a piece of path
+                    }
+                    else
+                    {
+                        Sent++;
+                        if (Sent == 1) Debug.Log("[darkroom] the first photo has reached the server");
+                    }
                 }
                 else
                 {
@@ -591,7 +704,7 @@ namespace Darkroom
                     }
                     else
                     {
-                        Lost++;
+                        if (!photo.more) Lost++;
                         Debug.LogWarning($"[darkroom] a photo was not sent after {Tries} tries:"
                             + $" {request.responseCode} {request.error}");
                     }
@@ -636,8 +749,10 @@ namespace Darkroom
                 body.Append(']');
             }
             body.AppendFormat(CultureInfo.InvariantCulture,
-                "],\"options\":{{\"steps\":{0},\"cap\":{2},\"timebase\":\"unity\",\"latency_ms\":{1},\"record\":false}}}}",
-                Settings.Steps, LatencyMs, Settings.Cap);
+                "],\"options\":{{\"steps\":{0},\"cap\":{2},\"timebase\":\"unity\",\"latency_ms\":{1},\"record\":false,"
+                + "\"topup\":{3}}}}}",
+                Settings.Steps, LatencyMs, Settings.Cap, Settings.WalkOn ? "true" : "false");
+            askMore = Settings.WalkOn;
             pathBody = Encoding.UTF8.GetBytes(body.ToString());
             Debug.Log($"[darkroom] scan {scanId}: {Sent} photos sent, {Lost} lost; sending {kept} of {poses.Count} poses,"
                 + $" {pathBody.Length / 1024} kB");
@@ -710,6 +825,13 @@ namespace Darkroom
                         else if (status.state == "training")
                         {
                             State = Phase.Idle;
+                            // Whether this server adds photos to a scene in training is
+                            // asked, not assumed: an older one would take a photo sent now
+                            // for the start of another scan.
+                            asking = askMore;
+                            addingAt = NowMs; // the head's path is kept from here on
+                            moreAt = 0.0;
+                            moreTries = 0;
                         }
                     }
                 }
@@ -723,6 +845,156 @@ namespace Darkroom
                 statusRequest.downloadHandler = new DownloadHandlerBuffer();
                 statusRequest.SendWebRequest();
             }
+        }
+
+        // ---- photos added while the scene trains
+
+        /// <summary>
+        /// Whether to take a photo now, the scene being in training: only from somewhere
+        /// new. In the room that was scanned almost every view has a photo near it and
+        /// none is taken; through the door every view is new, and they are taken as fast
+        /// as the limit allows. Standing still, or walking back, takes none twice.
+        /// </summary>
+        bool WantsMore()
+        {
+            if (!Adding || !Settings.WalkOn || State != Phase.Idle || Menu.IsOpen) return false;
+            if (NowMs - photoAt < MoreEveryMs || viewer.Connection != DarkroomViewer.Link.Ok) return false;
+            // A photo's pose is found between two noted poses: there must be path before it.
+            if (NowMs - addingAt < 500.0) return false;
+            // Not faster than the link carries them away.
+            if (waiting.Count + sending.Count >= MaxBehind) return false;
+            Transform head = Camera.main != null ? Camera.main.transform : null;
+            return head != null && IsNewView(head.position, head.forward);
+        }
+
+        bool IsNewView(Vector3 position, Vector3 forward)
+        {
+            float near = NewViewMetres * NewViewMetres, alike = Mathf.Cos(NewViewDegrees * Mathf.Deg2Rad);
+            foreach (var (p, f) in views)
+            {
+                if ((p - position).sqrMagnitude < near && Vector3.Dot(f, forward) > alike) return false;
+            }
+            return true;
+        }
+
+        void StopAdding(string why)
+        {
+            if (Adding || asking) Debug.Log($"[darkroom] scan {scanId}: no more photos are added"
+                + (why.Length > 0 ? $": {why}" : "") + $" ({MoreTaken} taken, {MoreSent} sent, {Added} added)");
+            Adding = asking = false;
+            AddingEnded = why;
+            moreBody = null;
+            if (moreRequest != null)
+            {
+                moreRequest.Abort();
+                moreRequest.Dispose();
+                moreRequest = null;
+            }
+        }
+
+        /// <summary>
+        /// Sends the head's path in pieces while photos are being added, about one a
+        /// second, and reads from each answer how the server is doing with the photos. A
+        /// photo is given its pose when the path sent has passed the moment it was taken,
+        /// so pieces go on for a few seconds after the last photo, until none is waiting.
+        /// With no photo about, nothing is sent, and only the newest of the path is kept.
+        /// </summary>
+        void AddPath()
+        {
+            if (!Adding && !asking) return;
+            // The run this scan started has gone: reset, stopped, or replaced.
+            // (What the app knows of the run is up to two seconds old, so not at the start.)
+            string training = viewer.Status.state;
+            if (Adding && NowMs - addingAt > 8000.0
+                && (training == "idle" || training == "error" || training == "stopped"))
+            {
+                StopAdding(Settings.Say("the training has ended", "训练已结束"));
+                return;
+            }
+            if (moreRequest != null)
+            {
+                if (!moreRequest.isDone) return;
+                bool arrived = moreRequest.result == UnityWebRequest.Result.Success;
+                long code = moreRequest.responseCode;
+                string text = arrived ? moreRequest.downloadHandler.text : $"{code} {moreRequest.error}";
+                moreRequest.Dispose();
+                moreRequest = null;
+                if (arrived)
+                {
+                    moreBody = null;
+                    moreTries = 0;
+                    var report = JsonUtility.FromJson<MoreReport>(text) ?? new MoreReport();
+                    if (report.added != Added) Debug.Log($"[darkroom] scan {scanId}: {report.added} photos added to the training"
+                        + $" ({MoreTaken} taken, {MoreSent} sent, {report.waiting} waiting, {report.dropped} dropped)");
+                    Added = report.added;
+                    if (report.waiting > 0) moreUntil = NowMs + PieceForMs;
+                    if (!report.open) StopAdding(report.reason);
+                    else if (asking)
+                    {
+                        asking = false;
+                        Adding = true;
+                        Debug.Log($"[darkroom] scan {scanId}: photos are added while it trains");
+                    }
+                }
+                else if (code == 404 || code == 400)
+                {
+                    // A server from before this was written, or one that knows no such scan.
+                    StopAdding(asking ? "" : text);
+                    return;
+                }
+                else
+                {
+                    Debug.LogWarning($"[darkroom] a piece of the head's path was not sent (try {moreTries}): {text}");
+                    if (moreTries >= Tries)
+                    {
+                        StopAdding(Settings.Say("the server cannot be reached", "服务器连不上"));
+                        return;
+                    }
+                    moreAt = NowMs + RetryAfterMs;
+                }
+            }
+            if (NowMs < moreAt) return;
+            if (moreBody == null)
+            {
+                if (asking) moreBody = Encoding.UTF8.GetBytes("{\"poses\":[]}");
+                else if (NowMs < moreUntil) moreBody = PathPiece();
+                else
+                {
+                    // Nothing waits for the path: keep the last of it, for the next photo.
+                    double from = NowMs - PathKeptMs;
+                    int old = 0;
+                    while (old < poses.Count && poses[old][0] < from) old++;
+                    if (old > 0) poses.RemoveRange(0, old);
+                    return;
+                }
+            }
+            moreAt = NowMs + PieceEveryMs;
+            moreTries++;
+            moreRequest = viewer.Stream.Request($"/scan/path?id={scanId}", "POST", moreBody);
+            moreRequest.downloadHandler = new DownloadHandlerBuffer();
+            moreRequest.timeout = 30;
+            moreRequest.SendWebRequest();
+        }
+
+        // The head's path since the last piece, all of it: a second or so of poses.
+        byte[] PathPiece()
+        {
+            var body = new StringBuilder(16 * 1024);
+            body.Append("{\"poses\":[");
+            for (int i = 0; i < poses.Count; i++)
+            {
+                double[] row = poses[i];
+                body.Append(i == 0 ? "[" : ",[");
+                body.Append(row[0].ToString("F2", CultureInfo.InvariantCulture));
+                for (int k = 1; k < row.Length; k++)
+                {
+                    body.Append(',').Append(row[k].ToString(k < 4 ? "F4" : "F6", CultureInfo.InvariantCulture));
+                }
+                body.Append(']');
+            }
+            body.Append("]}");
+            poses.Clear();
+            return Encoding.UTF8.GetBytes(body.ToString());
         }
     }
 }

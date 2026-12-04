@@ -25,6 +25,10 @@ namespace Darkroom
         /// <summary>The most the Gaussians are drawn at, as a percentage of the eye's full size.</summary>
         public static int RenderPercent { get => Get("render", 70); set => Set("render", value); }
 
+        /// <summary>While a scene trains, go on taking photos wherever the wearer walks to
+        /// that has none, and add them to it.</summary>
+        public static bool WalkOn { get => Get("walkon", 1) != 0; set => Set("walkon", value ? 1 : 0); }
+
         /// <summary>Show frame rate and timings on the status panel.</summary>
         public static bool Performance { get => Get("performance", 0) != 0; set => Set("performance", value ? 1 : 0); }
 
