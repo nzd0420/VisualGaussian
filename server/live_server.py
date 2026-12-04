@@ -266,8 +266,8 @@ class TrainConfig:
     # is the most it may come to, and `max_views` the most photos: the first for the
     # headset that has to draw them, the second for this computer's memory.
     grow: bool = False
-    steps_per_view: int = 60
-    grow_times: float = 2.0
+    steps_per_view: int = 90
+    grow_times: float = 3.0
     grow_most: int = 4
     max_views: int = 1500
 

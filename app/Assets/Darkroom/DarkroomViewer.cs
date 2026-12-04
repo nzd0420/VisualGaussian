@@ -201,7 +201,9 @@ namespace Darkroom
             }
             FollowStatus();
             SendLog();
-            cloud.ToWorld = table ? TableToWorld() : roomToWorld;
+            // At real size the scene is on the room, wherever the headset's coordinates
+            // have got to since it was scanned (Room). The table top is put where asked.
+            cloud.ToWorld = table ? TableToWorld() : Room.ToWorld * roomToWorld;
             Transform eye = Eye;
             cloud.Sort(eye.position, eye.rotation, Seen(Camera.main));
             // The Gaussians go on a picture of their own (SplatLayer). The camera is told
@@ -261,6 +263,7 @@ namespace Darkroom
         public void ResetAll()
         {
             Debug.Log("[darkroom] reset");
+            Room.Release();
             Forget();
             Post("/api/reset");
             Post("/scan/reset");

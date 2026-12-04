@@ -394,20 +394,23 @@ size where it was scanned, never one over the other.
 | Menu button (left controller) | Open and close the menu |
 
 **Walking on.** Once the scan is training you can walk on, into a room it did not cover,
-and press nothing. Wherever your head sees the place from somewhere no photo was taken
-(none within 0.3 m that looks within 15 degrees of the same way), the app takes one, at
-most two pairs a second, and a small mark flashes at the lower right of the view. Each
+and press nothing. Wherever your head sees the place from somewhere with too few photos
+near it, the app takes one, at most two pairs a second, and a small mark flashes at the
+lower right of the view. Every photo there is, of the scan and since, counts for a view
+as much as it is near it and looks the same way (nothing from 0.6 m off or turned 60
+degrees), and they add up: so it is the density of photos that decides, about one every
+0.3 m walked and every 30 degrees turned. Each
 goes to the server with the piece of the head's path around it; the server gives it its
 pose in the scan's own coordinates and adds it to the run in progress. Where the photo
 sees nothing built yet, or sees the wrong thing (the room behind a wall that is not built
-yet), new Gaussians are started along its rays. Every photo to train on makes the run 60
-steps longer and is owed twice as many Gaussians as a photo of the scan has: with 300,000
-set and 240 photos to train on in the scan, 2,500 a photo. The scene may come to four
+yet), new Gaussians are started along its rays. Every photo to train on makes the run 90
+steps longer and is owed three times as many Gaussians as a photo of the scan has: with
+300,000 set and 240 photos to train on in the scan, 3,750 a photo. The scene may come to four
 times the number set; after that a new place takes the faintest Gaussians from the rest
 of the scene, so however far you walk, the last place is as dense as the first. So the
 scene grows where you go, while the first room keeps training. Looking round the
-room already scanned takes almost nothing, and standing still or walking back takes
-nothing twice. It works after the run has finished too: it is taken up again. "Add photos
+room already scanned takes almost nothing, standing still takes nothing, and looking
+round from one spot takes a dozen or two and then no more. It works after the run has finished too: it is taken up again. "Add photos
 as I walk on" in the menu turns it off and on, and the status panel counts the photos
 added. A server from before this was written is noticed and simply not sent any.
 
@@ -453,7 +456,17 @@ head's path only the poses around each photo are sent: every pose of a ten-minut
 several megabytes, minutes on a slow link during which nothing seemed to happen. If the
 cameras give no new picture for two and a half seconds, as after the headset has slept,
 they are started again. A wire pyramid is left where each photo was taken, pointing the
-way the head looked. The status panel floats low in the view, in front of the eyes, and A or X puts it away
+way the head looked. **Held on the room.** The headset's coordinates are its own, and it moves them: when it
+recognises a place it mapped another day, or joins two of its maps (walking through a
+door is when), every position it reports turns and shifts at once. A scene drawn at fixed
+coordinates then stands askew in the room from one frame to the next, and photos taken
+after that are in other coordinates than the scan they join. So when a scan starts the
+app makes a spatial anchor there (`Room.cs`), which the headset keeps on the same spot of
+the real room. Head poses are sent, and the scene is drawn, relative to that anchor. The
+log says when the coordinates moved and by how much. A scene trained before the app was
+last started has no anchor, and goes by the headset's coordinates as before.
+
+The status panel floats low in the view, in front of the eyes, and A or X puts it away
 and brings it back; starting a scan brings it back. It is not on a controller, since a
 hand raised to read it would be in the photos.
 

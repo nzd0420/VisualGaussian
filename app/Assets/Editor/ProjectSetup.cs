@@ -82,11 +82,13 @@ namespace Darkroom.EditorTools
                 // Quest support, the Touch controllers, and passthrough: the AR session and
                 // camera, and composition layers, which is how the passthrough layer is shown.
                 // Boundary visibility lets the app ask for no boundary (Headset.cs).
+                // Anchors keep a scan on the real room when the headset moves its
+                // coordinates under it (Room.cs).
                 if (type == "MetaQuestFeature" || type == "OculusTouchControllerProfile"
                     || type == "MetaQuestTouchPlusControllerProfile"
                     || type == "ARSessionFeature" || type == "ARCameraFeature"
                     || type == "OpenXRCompositionLayersFeature"
-                    || type == "BoundaryVisibilityFeature")
+                    || type == "BoundaryVisibilityFeature" || type == "ARAnchorFeature")
                 {
                     feature.enabled = true;
                     EditorUtility.SetDirty(feature);
@@ -114,6 +116,7 @@ namespace Darkroom.EditorTools
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var rig = new GameObject("Rig");
             rig.AddComponent<Headset>();
+            rig.AddComponent<Room>();
             var head = new GameObject("Head") { tag = "MainCamera" };
             head.transform.SetParent(rig.transform, false);
             head.transform.localPosition = new Vector3(0f, 1.6f, 0f); // until tracking starts

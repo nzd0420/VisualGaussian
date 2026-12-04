@@ -249,7 +249,7 @@ def photo_share(cap: int, photos: int, times: float = 2.0) -> float:
     """How many Gaussians a photo added later is owed, when the run is full grown: as
     many as each photo of the scan has (`cap` Gaussians over `photos` to train on),
     `times` over. More than the same, because the scan photographs twice a second
-    whatever is in front of it, and a photo is added only from a view that has none
+    whatever is in front of it, and a photo is added only from a view that has too few
     near it: each added photo stands for more of the place than a scan's does."""
     return times * cap / max(photos, 1)
 

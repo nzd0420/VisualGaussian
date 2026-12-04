@@ -54,8 +54,11 @@ namespace Darkroom
 
         // Photos added while the scene trains.
         const float MoreEveryMs = 500f;  // between photos: two pairs a second at most
-        const float NewViewMetres = 0.3f; // a view is new if no photo was taken this near
-        const float NewViewDegrees = 15f; // ... looking this nearly the same way
+        // How much a photo counts for a view near its own: wholly at its own place looking
+        // its own way, less with distance and with turning, nothing from this far or
+        // turned this much. A view with photos that count for less than `Covered` between
+        // them is one to photograph: on its own a photo covers 0.3 m, or 30 degrees.
+        const float NearMetres = 0.6f, AlikeDegrees = 60f, Covered = 0.5f;
         const int MaxBehind = 12;         // photos not yet sent: more than this, take none
         const float PieceEveryMs = 1000f; // between pieces of the head's path
         const float PieceForMs = 6000f;   // after a photo, pieces go on being sent this long
@@ -244,7 +247,9 @@ namespace Darkroom
             if (head == null || markerMaterial == null) return;
             var marker = new GameObject("Photo");
             marker.transform.SetParent(markers, false);
-            marker.transform.SetPositionAndRotation(head.position, head.rotation);
+            // In the room's coordinates, as the photos are: the markers stay on the room.
+            marker.transform.localPosition = Room.Point(head.position);
+            marker.transform.localRotation = Room.Rotation(head.rotation);
             marker.AddComponent<MeshFilter>().sharedMesh = markerMesh;
             var drawn = marker.AddComponent<MeshRenderer>();
             drawn.sharedMaterial = markerMaterial;
@@ -349,6 +354,9 @@ namespace Darkroom
             }
             viewer.ForgetScene(); // the real room has to be visible to scan it
             Clear();
+            // The scan, and what is added to it later, is in the room's coordinates: the
+            // headset's own can move under it (Room).
+            if (Camera.main != null) Room.Hold(Camera.main.transform.position);
             scanId = "scan-" + DateTime.Now.ToString("HHmmss", CultureInfo.InvariantCulture);
             State = Phase.Scanning;
             Debug.Log($"[darkroom] scan {scanId} started");
@@ -415,7 +423,12 @@ namespace Darkroom
         void Update()
         {
             // Shown while a scan is being made and prepared; gone once its scene is there.
-            if (markers != null) markers.gameObject.SetActive(State != Phase.Idle || !viewer.HasScene);
+            if (markers != null)
+            {
+                markers.gameObject.SetActive(State != Phase.Idle || !viewer.HasScene);
+                Matrix4x4 room = Room.ToWorld;
+                markers.SetPositionAndRotation(room.GetColumn(3), room.rotation);
+            }
             NotePose();
             if (Menu.IsOpen) heldUntil = NowMs + 1200.0;
             bool due = State == Phase.Scanning ? !Full && !Held && NowMs - photoAt >= EveryMs : WantsMore();
@@ -461,15 +474,18 @@ namespace Darkroom
             Transform head = Camera.main != null ? Camera.main.transform : null;
             if (head == null) return;
             double now = NowMs;
-            Vector3 p = head.position;
-            Quaternion q = head.rotation;
+            Quaternion turned = head.rotation;
             if (lastPoseMs > 0.0 && now > lastPoseMs)
             {
-                float speed = Quaternion.Angle(lastRotation, q) / (float)((now - lastPoseMs) / 1000.0);
+                float speed = Quaternion.Angle(lastRotation, turned) / (float)((now - lastPoseMs) / 1000.0);
                 Turning = 0.8f * Turning + 0.2f * speed;
             }
-            lastRotation = q;
+            lastRotation = turned;
             lastPoseMs = now;
+            // What is sent is where the head is in the room, not in the headset's
+            // coordinates, which can move while the room stays (Room).
+            Vector3 p = Room.Point(head.position);
+            Quaternion q = Room.Rotation(turned);
             // WebXR's axes: z towards the viewer. Mirroring z also reverses a rotation's sense.
             if (State == Phase.Scanning || Adding || asking)
             {
@@ -513,7 +529,7 @@ namespace Darkroom
                 freshAt = NowMs;
                 if (Note.StartsWith("the cameras", StringComparison.Ordinal)) Note = "";
                 Transform head = Camera.main != null ? Camera.main.transform : null;
-                if (head != null) views.Add((head.position, head.forward));
+                if (head != null) views.Add((Room.Point(head.position), Room.Direction(head.forward)));
                 if (State != Phase.Scanning)
                 {
                     moreUntil = NowMs + PieceForMs;
@@ -857,10 +873,12 @@ namespace Darkroom
         // ---- photos added while the scene trains
 
         /// <summary>
-        /// Whether to take a photo now, the scene being in training: only from somewhere
-        /// new. In the room that was scanned almost every view has a photo near it and
-        /// none is taken; through the door every view is new, and they are taken as fast
-        /// as the limit allows. Standing still, or walking back, takes none twice.
+        /// Whether to take a photo now, the scene being in training: only of a view that
+        /// has too few photos near it (Coverage). In the room that was scanned almost
+        /// every view has plenty and none is taken; through the door there are none, and
+        /// they are taken as fast as the limit allows, about one every 0.3 m walked and
+        /// every 30 degrees turned. Standing still and looking the same way takes none,
+        /// and looking round from one spot takes a dozen or two and then no more.
         /// </summary>
         bool WantsMore()
         {
@@ -871,17 +889,30 @@ namespace Darkroom
             // Not faster than the link carries them away.
             if (waiting.Count + sending.Count >= MaxBehind) return false;
             Transform head = Camera.main != null ? Camera.main.transform : null;
-            return head != null && IsNewView(head.position, head.forward);
+            return head != null
+                && Coverage(Room.Point(head.position), Room.Direction(head.forward)) < Covered;
         }
 
-        bool IsNewView(Vector3 position, Vector3 forward)
+        /// <summary>
+        /// How well a view is photographed already: every photo taken, of the scan and
+        /// since, counts for as much as it is near and looks the same way, and they add
+        /// up. So it is the density of photos round this view, and a place between a few
+        /// photos is covered though none of them is close. Stops counting at `Covered`.
+        /// </summary>
+        float Coverage(Vector3 position, Vector3 forward)
         {
-            float near = NewViewMetres * NewViewMetres, alike = Mathf.Cos(NewViewDegrees * Mathf.Deg2Rad);
+            float near = NearMetres * NearMetres, least = Mathf.Cos(AlikeDegrees * Mathf.Deg2Rad), sum = 0f;
             foreach (var (p, f) in views)
             {
-                if ((p - position).sqrMagnitude < near && Vector3.Dot(f, forward) > alike) return false;
+                float apart = (p - position).sqrMagnitude;
+                if (apart >= near) continue;
+                float along = Vector3.Dot(f, forward);
+                if (along <= least) continue;
+                float turned = Mathf.Acos(Mathf.Clamp(along, -1f, 1f)) * Mathf.Rad2Deg;
+                sum += (1f - Mathf.Sqrt(apart) / NearMetres) * (1f - turned / AlikeDegrees);
+                if (sum >= Covered) break;
             }
-            return true;
+            return sum;
         }
 
         void StopAdding(string why)
