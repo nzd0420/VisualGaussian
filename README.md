@@ -390,6 +390,7 @@ size where it was scanned, never one over the other.
 | Trigger | Start a scan; pull again to finish it and start training |
 | B / Y | Switch between the real room and the reconstruction, fading through black |
 | Thumbstick press | Reset: stop training and forget the scene |
+| A / X | Put the status panel away, and bring it back |
 | Menu button (left controller) | Open and close the menu |
 
 **Walking on.** Once the scan is training you can walk on, into a room it did not cover,
@@ -398,13 +399,21 @@ and press nothing. Wherever your head sees the place from somewhere no photo was
 most two pairs a second, and a small mark flashes at the lower right of the view. Each
 goes to the server with the piece of the head's path around it; the server gives it its
 pose in the scan's own coordinates and adds it to the run in progress. Where the photo
-sees nothing built yet, new Gaussians are started along its rays; every photo to train on
-makes the run 30 steps longer and allows 600 more Gaussians, up to twice the number set.
-So the scene grows where you go, while the first room keeps training. Looking round the
+sees nothing built yet, or sees the wrong thing (the room behind a wall that is not built
+yet), new Gaussians are started along its rays. Every photo to train on makes the run 60
+steps longer and is owed twice as many Gaussians as a photo of the scan has: with 300,000
+set and 240 photos to train on in the scan, 2,500 a photo. The scene may come to four
+times the number set; after that a new place takes the faintest Gaussians from the rest
+of the scene, so however far you walk, the last place is as dense as the first. So the
+scene grows where you go, while the first room keeps training. Looking round the
 room already scanned takes almost nothing, and standing still or walking back takes
 nothing twice. It works after the run has finished too: it is taken up again. "Add photos
 as I walk on" in the menu turns it off and on, and the status panel counts the photos
 added. A server from before this was written is noticed and simply not sent any.
+
+No photo is taken, in a scan or after it, while the menu or a question is open, nor for a
+second after it closes: the hand that points at it is up in front of the cameras, and
+the controller would be in the photo and be built into the scene.
 
 What the app says is on panels with a dark background, so that it reads against the real
 room, the black and the Gaussians alike. The status panel shows what is going on and how
@@ -444,8 +453,9 @@ head's path only the poses around each photo are sent: every pose of a ten-minut
 several megabytes, minutes on a slow link during which nothing seemed to happen. If the
 cameras give no new picture for two and a half seconds, as after the headset has slept,
 they are started again. A wire pyramid is left where each photo was taken, pointing the
-way the head looked. The status panel stays in front of the eyes while a scan is made and
-prepared, and rides on the left controller otherwise.
+way the head looked. The status panel floats low in the view, in front of the eyes, and A or X puts it away
+and brings it back; starting a scan brings it back. It is not on a controller, since a
+hand raised to read it would be in the photos.
 
 The first scans made with it, outdoors on a Quest 3: 60 photos in 31 seconds, then 106 in
 63. The second, trained for 7000 steps, reaches 17.2 dB over its 14 held-out views. A

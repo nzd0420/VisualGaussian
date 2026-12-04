@@ -1,14 +1,16 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.XR;
 
 namespace Darkroom
 {
     /// <summary>
-    /// The status panel: what the app is doing and how far it has got. While a scan is
-    /// being made or prepared it stays in front of the eyes, where it is the only feedback
-    /// there is; otherwise it rides on the left controller like a wristwatch, as in the web
-    /// viewer. With no left controller in sight it floats in front of the eyes.
+    /// The status panel: what the app is doing and how far it has got. It floats low in
+    /// the view, in front of the eyes, and A (or X) puts it away and brings it back. It is
+    /// never on a controller: a hand raised to read it would be in the photos, which are
+    /// taken all the while a scan is made and a scene is added to. Starting a scan brings
+    /// it back, as it is the only feedback a scan has.
     ///
     /// Frame rate and timings are on it only when asked for in the settings, but they go to
     /// the log once a second regardless (`adb logcat -s Unity`), so they can be read from a
@@ -20,7 +22,10 @@ namespace Darkroom
         [SerializeField] DarkroomViewer viewer;
         [SerializeField] Controls controls;
         [SerializeField] Scanner scanner;
-        [SerializeField] Transform head, hand;
+        [SerializeField] Transform head;
+
+        InputAction showButton;
+        bool shown = true, wasScanning;
 
         readonly List<XRDisplaySubsystem> displays = new List<XRDisplaySubsystem>();
         readonly FrameTiming[] timings = new FrameTiming[1];
@@ -28,35 +33,43 @@ namespace Darkroom
         float since, worst, cpuMs, gpuMs, logAt, fps, worstShown, refresh;
         int frames;
 
+        void OnEnable()
+        {
+            showButton = new InputAction("status panel", InputActionType.Button, "<XRController>/primaryButton");
+            showButton.performed += _ =>
+            {
+                if (Menu.HasInput) return;
+                shown = !shown;
+                Debug.Log($"[darkroom] status panel {(shown ? "shown" : "put away")}");
+            };
+            showButton.Enable();
+        }
+
+        void OnDisable()
+        {
+            showButton?.Dispose();
+        }
+
         void Place()
         {
-            var left = UnityEngine.InputSystem.XR.XRController.leftHand;
-            bool scanning = scanner != null && scanner.State != Scanner.Phase.Idle;
-            bool held = !scanning && hand != null && left != null && left.isTracked.isPressed;
-            Transform anchor = held ? hand : head;
-            if (anchor == null || transform.parent == anchor) return;
-            transform.SetParent(anchor, false);
-            if (held)
-            {
-                // Above the controller, leaning back to face the eyes.
-                transform.localPosition = new Vector3(0f, 0.09f, 0.04f);
-                transform.localRotation = Quaternion.Euler(55f, 0f, 0f);
-                transform.localScale = Vector3.one * 0.42f;
-            }
-            else
-            {
-                // Low in the view and leaning back a little, out of the way of the room.
-                transform.localPosition = new Vector3(0f, -0.2f, 0.8f);
-                transform.localRotation = Quaternion.Euler(20f, 0f, 0f);
-                transform.localScale = Vector3.one * 0.85f;
-            }
+            if (head == null || transform.parent == head) return;
+            transform.SetParent(head, false);
+            // Low in the view and leaning back a little, out of the way of the room.
+            transform.localPosition = new Vector3(0f, -0.2f, 0.8f);
+            transform.localRotation = Quaternion.Euler(20f, 0f, 0f);
+            transform.localScale = Vector3.one * 0.85f;
         }
 
         void Update()
         {
             Place();
             Measure();
-            if (panel != null) Compose(panel, viewer, controls, scanner, fps, refresh, gpuMs);
+            bool scanning = scanner != null && scanner.State == Scanner.Phase.Scanning;
+            if (scanning && !wasScanning) shown = true;
+            wasScanning = scanning;
+            if (panel == null) return;
+            if (shown) Compose(panel, viewer, controls, scanner, fps, refresh, gpuMs);
+            else panel.Hide();
         }
 
         void Measure()
@@ -131,6 +144,7 @@ namespace Darkroom
                     if (scanner.Lost > 0) rows.Add(Panel.Row.Text(Settings.Say("Not sent", "未能发送"), $"{scanner.Lost}", dim: true));
                     footer = scanner.TooFast ? Settings.Say("Turning too fast: slow down", "转得太快了,慢一点")
                         : scanner.Full ? Settings.Say("Enough photos: pull the trigger", "照片够了,扣扳机结束")
+                        : scanner.Held ? Settings.Say("No photos while this is asked", "询问期间不拍照")
                         : Settings.Say("Move slowly around things\nTrigger: finish", "绕着物体慢慢移动\n扳机:结束");
                 }
                 else
@@ -178,8 +192,8 @@ namespace Darkroom
                     rows.Add(Panel.Row.Text(Settings.Say("Showing", "当前显示"), showing));
                     if (!connected) rows.Add(Panel.Row.Text(Settings.Say("Server", "服务器"), LinkWords(viewer), dim: true));
                     footer = scanner != null && scanner.Adding && Settings.WalkOn
-                        ? Settings.Say("Walk on: new places are added by themselves\nB/Y: real room or reconstruction", "继续走:新地方会自动加入\nB/Y:真实房间 / 重建")
-                        : Settings.Say("B/Y: real room or reconstruction\nMenu button: menu", "B/Y:真实房间 / 重建\n菜单键:菜单");
+                        ? Settings.Say("Walk on: new places are added by themselves\nA: put this away   B/Y: room or reconstruction", "继续走:新地方会自动加入\nA:收起面板   B/Y:真实房间 / 重建")
+                        : Settings.Say("A: put this away   B/Y: room or reconstruction\nMenu button: menu", "A:收起面板   B/Y:真实房间 / 重建\n菜单键:菜单");
                 }
                 else
                 {

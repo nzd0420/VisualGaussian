@@ -8,6 +8,7 @@ namespace Darkroom
     ///
     ///   B / Y              the real room, or the reconstruction, with a fade through black
     ///   thumbstick press   reset: stop training and forget the scene
+    ///   A / X              the status panel, put away or brought back (Hud)
     ///
     /// The hologram on a table top is on the menu only: on A it was switched by accident,
     /// and the whole scene shrank away from round the wearer.

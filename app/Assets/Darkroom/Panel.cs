@@ -133,6 +133,13 @@ namespace Darkroom
             for (int i = usedTexts; i < texts.Count; i++) texts[i].GetComponent<MeshRenderer>().enabled = false;
         }
 
+        /// <summary>Show nothing, until the next Show.</summary>
+        public void Hide()
+        {
+            foreach (MeshRenderer quad in quads) quad.enabled = false;
+            foreach (TextMesh text in texts) text.GetComponent<MeshRenderer>().enabled = false;
+        }
+
         static float HeightOf(Row row) => row.progress >= 0f ? BarHeight : row.large ? LargeHeight : RowHeight;
 
         /// <summary>

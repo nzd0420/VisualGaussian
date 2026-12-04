@@ -35,8 +35,8 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import webxr_scan  # noqa: E402
-from growth import (MomentSplit, Schedule, ViewSampler, place_camera, seed_points,  # noqa: E402
-                    split_views, transform_scale)
+from growth import (MomentSplit, Schedule, ViewSampler, photo_share, place_camera, seed_points,  # noqa: E402
+                    seeds_now, split_views, transform_scale, view_need)
 from webxr_scan import Lens, PoseHistory, Scans  # noqa: E402
 
 checks = 0
@@ -202,34 +202,71 @@ def seeds():
     camtoworld = np.eye(4)
     camtoworld[:3, :3], camtoworld[:3, 3] = rotation(rng), [0.4, -1.2, 2.0]
     colours = rng.integers(0, 255, (height, width, 3)).astype(np.uint8)
+    right = colours / 255.0  # a drawing that looks just like the photo
 
+    # What a photo needs: all of it where nothing is drawn, and where the wrong thing is.
     alpha = np.ones((height, width))
     alpha[:, 50:] = 0.1  # the right 30 columns show nothing yet
-    points, rgb, sizes = seed_points(alpha, colours, K, camtoworld, 0.6, 6.0, 600, rng)
-    check(len(points) == round(600 * 30 / 80), "Gaussians in proportion to the hole")
-    in_camera = (points - camtoworld[:3, 3]) @ camtoworld[:3, :3]
-    u = in_camera[:, 0] / in_camera[:, 2] * K[0, 0] + K[0, 2]
-    v = in_camera[:, 1] / in_camera[:, 2] * K[1, 1] + K[1, 2]
+    need = view_need(alpha, right, colours)
+    check(close(need[:, :50], 0.0, 1e-6) and close(need[:, 50:], 0.9, 1e-6), "need: nothing drawn there")
+    wrong = right.copy()
+    wrong[:20] = 1.0 - wrong[:20]  # the top 20 rows are drawn, as something else
+    seen = view_need(np.ones((height, width)), wrong, colours)
+    check(seen[:20].mean() > 0.9 and close(seen[20:], 0.0, 1e-6),
+          "need: something drawn that is not what the photo shows")
+    check(close(view_need(np.ones((height, width)), right, colours), 0.0, 1e-6), "need: none where it is right")
+
+    def where(points):
+        in_camera = (points - camtoworld[:3, 3]) @ camtoworld[:3, :3]
+        u = in_camera[:, 0] / in_camera[:, 2] * K[0, 0] + K[0, 2]
+        v = in_camera[:, 1] / in_camera[:, 2] * K[1, 1] + K[1, 2]
+        return in_camera, u, v
+
+    need = np.zeros((height, width))
+    need[:, 50:] = 1.0
+    depth = np.full((height, width), 2.5)
+    points, rgb, sizes = seed_points(need, depth, colours, K, camtoworld, 0.6, 6.0, 600, rng)
+    check(len(points) == round(600 * 30 / 80), "Gaussians in proportion to the need")
+    in_camera, u, v = where(points)
     check((u >= 50 - 1e-4).all() and (u <= 80 + 1e-4).all() and (v >= -1e-4).all() and (v <= 60 + 1e-4).all(),
-          "every one of them on a ray through the hole")
+          "every one of them on a ray through where they are needed")
     check((in_camera[:, 2] >= 0.6 - 1e-4).all() and (in_camera[:, 2] <= 6.0 + 1e-4).all(),
           "between the nearest and the farthest distance")
+    check(in_camera[:, 2].std() > 1.0, "at any distance, where what is drawn is no guide")
     row = np.clip(np.floor(v + 1e-6).astype(int), 0, height - 1)
     column = np.clip(np.floor(u + 1e-6).astype(int), 0, width - 1)
     check(np.abs(rgb - colours[row, column] / 255.0).max() < 1e-6, "in the photo's colour there")
-    apart = math.sqrt(30 * 60 / len(points))
+    apart = math.sqrt(height * width * (30 / 80) / len(points))
     check(close(sizes, in_camera[:, 2] * apart / 70.0 / 3.0, 1e-5), "a third of the gap to its neighbours across")
 
-    check(len(seed_points(np.ones((height, width)), colours, K, camtoworld, 0.6, 6.0, 600, rng)[0]) == 0,
-          "a photo of what is built gets none")
-    thin = np.ones((height, width))
-    thin[:, :1] = 0.0  # 1.25% of the photo
-    check(len(seed_points(thin, colours, K, camtoworld, 0.6, 6.0, 600, rng)[0]) == 0,
-          "nor does a sliver at the edge")
-    check(len(seed_points(np.zeros((height, width)), colours, K, camtoworld, 0.6, 6.0, 600, rng)[0]) == 600,
+    # A little need everywhere, of something nearly right: more is put where that is.
+    points, _, _ = seed_points(np.full((height, width), 0.3), depth, colours, K, camtoworld, 0.6, 6.0, 600, rng)
+    check(len(points) == round(600 * 0.3), "a photo that needs a little gets a little")
+    check((np.abs(where(points)[0][:, 2] - 2.5) <= 0.25 + 1e-6).all(), "at about the distance of what is drawn")
+    points, _, _ = seed_points(np.full((height, width), 0.05), depth, colours, K, camtoworld, 0.6, 6.0, 600, rng)
+    check(len(points) == round(600 * 0.2), "but never under a fifth: it is a view from somewhere new")
+
+    thin = np.zeros((height, width))
+    thin[:, :1] = 1.0  # 1.25% of the photo
+    check(len(seed_points(thin, depth, colours, K, camtoworld, 0.6, 6.0, 600, rng)[0]) == 0,
+          "a sliver at the edge gets none")
+    check(len(seed_points(np.ones((height, width)), depth, colours, K, camtoworld, 0.6, 6.0, 600, rng)[0]) == 600,
           "a photo of a new room gets them all")
-    check(len(seed_points(np.zeros((height, width)), colours, K, camtoworld, 0.6, 6.0, 0, rng)[0]) == 0,
+    check(len(seed_points(np.ones((height, width)), depth, colours, K, camtoworld, 0.6, 6.0, 0, rng)[0]) == 0,
           "and none when the scene is full")
+
+    # As dense where the wearer went later as where the scan was made.
+    check(photo_share(300_000, 200) == 3000.0, "a photo is owed what a scan's has, twice over")
+    check(seeds_now(3000.0, 300_000, 300_000) == 3000, "all of it at once in a run full grown")
+    check(seeds_now(3000.0, 60_000, 300_000) == 600, "a fifth of it in a run a fifth grown")
+    # Photos pour in while the run is a fifth grown; then every part grows alike to the cap.
+    count, cap = 60_000, 300_000
+    for _ in range(100):
+        started = seeds_now(3000.0, count, cap)
+        count, cap = count + started, cap + 3000
+    new_part = (count - 60_000) * cap / count
+    check(abs(new_part - 100 * 3000) < 0.01 * 100 * 3000, "the new part ends as dense as it is owed")
+    check(abs(60_000 * cap / count - 300_000) < 0.01 * 300_000, "and the scanned part as dense as before")
 
 
 # ---------------------------------------------------------------------------- path

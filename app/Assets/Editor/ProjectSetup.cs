@@ -128,15 +128,6 @@ namespace Darkroom.EditorTools
             driver.rotationInput = new InputActionProperty(new InputAction("head rotation",
                 binding: "<XRHMD>/centerEyeRotation", expectedControlType: "Quaternion"));
 
-            // The left controller, to carry the readout.
-            var hand = new GameObject("Left Hand");
-            hand.transform.SetParent(rig.transform, false);
-            var handDriver = hand.AddComponent<TrackedPoseDriver>();
-            handDriver.positionInput = new InputActionProperty(new InputAction("left position",
-                binding: "<XRController>{LeftHand}/devicePosition", expectedControlType: "Vector3"));
-            handDriver.rotationInput = new InputActionProperty(new InputAction("left rotation",
-                binding: "<XRController>{LeftHand}/deviceRotation", expectedControlType: "Quaternion"));
-
             // The right controller's aim, to point at the menu with, and the line it draws.
             var aim = new GameObject("Right Aim");
             aim.transform.SetParent(rig.transform, false);
@@ -158,7 +149,7 @@ namespace Darkroom.EditorTools
                 AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/SplatComposite.shader");
             viewerFields.ApplyModifiedPropertiesWithoutUndo();
 
-            // The status panel. It places itself: in front of the eyes or on the left hand.
+            // The status panel, low in the view in front of the eyes.
             var panelShader = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Panel.shader");
             var board = new GameObject("Status");
             board.transform.SetParent(head.transform, false);
@@ -201,7 +192,6 @@ namespace Darkroom.EditorTools
             hudFields.FindProperty("controls").objectReferenceValue = controls;
             hudFields.FindProperty("scanner").objectReferenceValue = scanner;
             hudFields.FindProperty("head").objectReferenceValue = head.transform;
-            hudFields.FindProperty("hand").objectReferenceValue = hand.transform;
             hudFields.ApplyModifiedPropertiesWithoutUndo();
 
             // The menu and settings panel, and the line from the right hand that points at it.

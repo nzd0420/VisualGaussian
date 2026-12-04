@@ -166,6 +166,12 @@ namespace Darkroom
         int pathTries;
         bool askMore; // the scan was sent asking that photos can be added while it trains
         public bool TooFast => Turning > MaxTurn;
+        /// <summary>No photo is taken while the menu or a question is open: the wearer is
+        /// looking at that and pointing a controller at it, and a photo then would be of the
+        /// controller, held up in front of the cameras.</summary>
+        public bool Held => Menu.HasInput || NowMs < heldUntil;
+
+        double heldUntil; // and for a moment after it closes, while the hand comes down
         public bool Full => Photos >= Settings.MaxPhotos;
 
         static double NowMs => System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0
@@ -411,7 +417,8 @@ namespace Darkroom
             // Shown while a scan is being made and prepared; gone once its scene is there.
             if (markers != null) markers.gameObject.SetActive(State != Phase.Idle || !viewer.HasScene);
             NotePose();
-            bool due = State == Phase.Scanning ? !Full && NowMs - photoAt >= EveryMs : WantsMore();
+            if (Menu.IsOpen) heldUntil = NowMs + 1200.0;
+            bool due = State == Phase.Scanning ? !Full && !Held && NowMs - photoAt >= EveryMs : WantsMore();
             if (due && !TooFast && taken.Count == 0 && encoding < MaxEncoding)
             {
                 // While photos are only now and then asked for, a long time with none is
@@ -857,7 +864,7 @@ namespace Darkroom
         /// </summary>
         bool WantsMore()
         {
-            if (!Adding || !Settings.WalkOn || State != Phase.Idle || Menu.IsOpen) return false;
+            if (!Adding || !Settings.WalkOn || State != Phase.Idle || Held) return false;
             if (NowMs - photoAt < MoreEveryMs || viewer.Connection != DarkroomViewer.Link.Ok) return false;
             // A photo's pose is found between two noted poses: there must be path before it.
             if (NowMs - addingAt < 500.0) return false;

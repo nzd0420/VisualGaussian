@@ -2,8 +2,8 @@
 
 A scan is trained as before. While that goes on the wearer walks into a room the scan
 did not cover, and the headset sends more photos. Each one joins the run in progress:
-the run gets longer, new Gaussians are put where the photo sees nothing yet, and the
-photo is trained on with the rest. (docs/online-reconstruction-plan.zh-CN.md)
+the run gets longer, new Gaussians are put where the photo sees nothing yet or the
+wrong thing, as many as a photo of the scan has, and the photo is trained on with the rest. (docs/online-reconstruction-plan.zh-CN.md)
 
 Here are the decisions that make that up, kept apart from the trainer so that they can
 be checked on a computer without a GPU (scripts/growth_check.py):
@@ -12,7 +12,10 @@ be checked on a computer without a GPU (scripts/growth_check.py):
   ViewSampler   which photo to train on next
   MomentSplit   which of the new photos are held out
   place_camera  a new photo's camera, in the coordinates the scene is trained in
+  view_need     where a new photo needs Gaussians: nothing built there, or the wrong thing
   seed_points   where to put new Gaussians for a photo
+  photo_share   how many Gaussians a new photo is owed, for the scene to be as dense
+                where the wearer went later as where the scan was made
 
 Needs numpy only.
 """
@@ -179,42 +182,81 @@ def place_camera(transform: np.ndarray, R: np.ndarray, C: np.ndarray) -> np.ndar
     return placed
 
 
-def seed_points(alpha: np.ndarray, colours: np.ndarray, K: np.ndarray, camtoworld: np.ndarray,
-                near: float, far: float, most: int, rng: np.random.Generator,
-                clear: float = 0.5, least: float = 0.02):
-    """Starting points for new Gaussians, where a new photo sees nothing yet.
+def view_need(alpha: np.ndarray, render: np.ndarray, photo: np.ndarray, wrong: float = 0.15) -> np.ndarray:
+    """How much each pixel of a new photo needs Gaussians, 0 to 1, from the scene as it
+    is now drawn small from the photo's camera.
 
-    `alpha` [h, w] is how much of each pixel the scene as it is now covers, drawn small
-    from the photo's camera; `colours` [h, w, 3] (0..255) is the photo at that size, and
-    `K` the camera's intrinsics for that size. Pixels covered less than `clear` are
-    holes. Points are put along the rays through holes only, at a random distance from
-    `near` to `far`, in the photo's colour there: what is already built gets none.
+    1 where nothing is drawn (`alpha` [h, w] is how much of the pixel is covered), and
+    also where what is drawn does not look like the photo: `render` [h, w, 3] in 0..1
+    against `photo` [h, w, 3] in 0..255, a mean difference of `wrong` or more counting
+    as wholly wrong. The second matters as much as the first. From a new room, the room
+    already built is in sight through the wall that is not built yet: those pixels are
+    covered, and wrong, and the wall is theirs to have.
+    """
+    off = np.abs(np.asarray(render, np.float32) - np.asarray(photo, np.float32) / 255.0).mean(axis=-1)
+    return np.maximum(1.0 - np.asarray(alpha, np.float32), np.minimum(off / wrong, 1.0))
 
-    How many: `most` for a photo that is all hole, in proportion for less, and none when
-    under `least` of the photo is hole (the edges of things always are, a little).
+
+def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.ndarray,
+                camtoworld: np.ndarray, near: float, far: float, most: int,
+                rng: np.random.Generator, least: float = 0.02, low: float = 0.2):
+    """Starting points for new Gaussians for a new photo, put where it needs them.
+
+    `need` [h, w] is view_need's answer, `depth` [h, w] the distance at which the scene
+    as it is now is drawn in each pixel, `colours` [h, w, 3] (0..255) the photo, all at
+    one small size, and `K` the camera's intrinsics for that size.
+
+    How many: `most` for a photo that needs them everywhere, in proportion to the mean
+    need for less, but not under `low` of `most`, since a photo is only taken from
+    somewhere new and every such view is owed something; none at all when the need is
+    under `least` (the edges of things always need a little).
+
+    Where: on rays through pixels picked in proportion to their need, in the photo's
+    colour there. How far along the ray: where something close to right is drawn
+    already, about as far as that is; elsewhere anywhere from `near` to `far`, as a
+    scan's first points are.
 
     Returns positions [n, 3], colours [n, 3] in 0..1, and a size for each: a third of
     the distance between neighbouring points, as seen from the camera, at its depth.
     """
-    holes = np.asarray(alpha) < clear
-    share = float(holes.mean())
+    need = np.asarray(need, np.float64)
+    height, width = need.shape
+    share = float(need.mean())
     empty = (np.zeros((0, 3), np.float32), np.zeros((0, 3), np.float32), np.zeros((0,), np.float32))
     if share < least or most <= 0:
         return empty
-    rows, columns = np.nonzero(holes)
-    count = min(int(round(most * share)), len(rows))
+    count = int(round(most * max(share, low)))
     if count <= 0:
         return empty
-    pick = rng.choice(len(rows), size=count, replace=False)
-    rows, columns = rows[pick], columns[pick]
+    pick = rng.choice(height * width, size=count, replace=True, p=(need / need.sum()).ravel())
+    rows, columns = pick // width, pick % width
     u = columns + rng.uniform(0.0, 1.0, count)
     v = rows + rng.uniform(0.0, 1.0, count)
-    depth = rng.uniform(near, far, count)
+    drawn = np.asarray(depth, np.float64)[rows, columns]
+    there = (need[rows, columns] < 0.5) & (drawn > near * 0.5) & (drawn < far * 4.0)
+    distance = np.where(there, drawn * rng.uniform(0.9, 1.1, count), rng.uniform(near, far, count))
     in_camera = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(count)], axis=1)
-    in_camera *= depth[:, None]
+    in_camera *= distance[:, None]
     positions = in_camera @ camtoworld[:3, :3].T + camtoworld[:3, 3]
-    apart = math.sqrt(holes.sum() / count)  # pixels between neighbours
-    sizes = depth * apart / K[0, 0] / 3.0
+    apart = math.sqrt(height * width * max(share, low) / count)  # pixels between neighbours
+    sizes = distance * apart / K[0, 0] / 3.0
     return (positions.astype(np.float32),
             (np.asarray(colours)[rows, columns, :3] / 255.0).astype(np.float32),
             sizes.astype(np.float32))
+
+
+def photo_share(cap: int, photos: int, times: float = 2.0) -> float:
+    """How many Gaussians a photo added later is owed, when the run is full grown: as
+    many as each photo of the scan has (`cap` Gaussians over `photos` to train on),
+    `times` over. More than the same, because the scan photographs twice a second
+    whatever is in front of it, and a photo is added only from a view that has none
+    near it: each added photo stands for more of the place than a scan's does."""
+    return times * cap / max(photos, 1)
+
+
+def seeds_now(share: float, count: int, cap: int) -> int:
+    """Of a photo's share, how many to start at once. The run adds Gaussians to those
+    it has until there are `cap` of them, every part of the scene growing alike, so a
+    new part started at full strength while the rest is still a fraction of its size
+    would end up that much denser. It starts as far along as the rest is."""
+    return int(round(share * min(1.0, count / max(cap, 1))))

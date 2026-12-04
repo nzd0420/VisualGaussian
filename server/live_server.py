@@ -34,8 +34,8 @@ import torch.nn.functional as F
 from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
-from growth import (MomentSplit, Schedule, ViewSampler, place_camera, seed_points,
-                    split_views, transform_scale)
+from growth import (MomentSplit, Schedule, ViewSampler, photo_share, place_camera,
+                    seed_points, seeds_now, split_views, transform_scale, view_need)
 
 try:
     from fused_ssim import fused_ssim
@@ -260,12 +260,16 @@ class TrainConfig:
     ssim_lambda: float = 0.2
     max_size: int = 1280
     # A run that takes more photos while it goes (growth.py). Each photo to train on
-    # makes the run `steps_per_view` longer and lets the scene have `grow_per_view` more
-    # Gaussians, up to twice `cap`; `max_views` photos is all the GPU is asked to hold.
+    # makes the run `steps_per_view` longer and lets the scene have as many more
+    # Gaussians as a photo of the scan has, `grow_times` over, so that it is as dense
+    # where the wearer went later as where the scan was made. `grow_most` times `cap`
+    # is the most it may come to, and `max_views` the most photos: the first for the
+    # headset that has to draw them, the second for this computer's memory.
     grow: bool = False
-    steps_per_view: int = 30
-    grow_per_view: int = 600
-    max_views: int = 800
+    steps_per_view: int = 60
+    grow_times: float = 2.0
+    grow_most: int = 4
+    max_views: int = 1500
 
 
 def _knn_mean_dist(points: torch.Tensor) -> torch.Tensor:
@@ -323,6 +327,25 @@ def append_splats(splats, optimizers, new: dict):
             optimizer.state[grown] = state
         group["params"] = [grown]
         splats[name] = grown
+
+
+@torch.no_grad()
+def reuse_splats(splats, optimizers, new: dict) -> int:
+    """Put new Gaussians in the places of the faintest ones there are, when the scene
+    has as many as it may have: what shows least anywhere is given up for somewhere
+    that has nothing. They keep their places in the order, as moved ones do, and the
+    optimizers forget what they knew of them. Returns how many were put."""
+    count = len(new["means"])
+    if count == 0:
+        return 0
+    rows = torch.topk(splats["opacities"], count, largest=False).indices
+    for name, optimizer in optimizers.items():
+        parameter = optimizer.param_groups[0]["params"][0]
+        parameter[rows] = new[name].to(device=parameter.device, dtype=parameter.dtype)
+        for value in (optimizer.state.get(parameter) or {}).values():
+            if torch.is_tensor(value) and value.dim() > 0 and value.shape[0] == parameter.shape[0]:
+                value[rows] = 0
+    return count
 
 
 @torch.no_grad()
@@ -445,7 +468,7 @@ class Session:
         self.incoming: list = []  # those photos, read and waiting for the training thread
         self.total_steps = cfg.max_steps  # grows with the photos
         self.views = {"growing": False, "photos": 0, "added": 0, "held_out": 0,
-                      "seeded": 0, "full": False, "at_cap": False}
+                      "seeded": 0, "moved": 0, "full": False, "at_cap": False, "cap": cfg.cap}
         self.recorder: Recorder | None = None
         self.recording = ""  # name of the replay file, once the run has finished
         self.loader = loader
@@ -567,7 +590,7 @@ class Session:
     def _psnr_of(self, scene: Scene, splats, viewmats, views: list) -> list:
         values = []
         for i in views:
-            pixels = scene.images[i].float() / 255.0
+            pixels = scene.images[i].to(DEVICE).float() / 255.0
             height, width = pixels.shape[:2]
             render, _, _ = rasterization(
                 means=splats["means"], quats=splats["quats"],
@@ -608,17 +631,24 @@ class Session:
         """Photos that arrived since the last step join the run. Returns every camera's
         view matrix, the new ones included.
 
-        A photo to train on makes the run longer and raises the most Gaussians allowed
-        (growth.py). Where it sees nothing of the scene as it is now, it is given
-        Gaussians to start from: the strategy only ever puts new Gaussians next to ones
-        that are there, so without these a new room would stay empty. A held-out photo
-        is only kept, to measure with.
+        A photo to train on makes the run longer, and brings Gaussians with it: as many
+        as a photo of the scan has, times `grow_times`, so that the scene is as dense
+        where the wearer walked on to as where the scan was made (growth.photo_share).
+        The strategy only ever puts new Gaussians next to ones that are there, so they
+        are started here, where the photo shows nothing built or the wrong thing
+        (growth.view_need), and the most the strategy may grow to is raised by the
+        photo's whole share. When the scene has as many as it may ever have, the new
+        ones take the places of the faintest anywhere (reuse_splats): a walk can go on
+        and its last place is built as its first was. A held-out photo is only kept,
+        to measure with.
         """
         cfg = self.cfg
         with self.cond:
             arrived, self.incoming = self.incoming, []
         scale = transform_scale(scene.transform)
-        most = 2 * cfg.cap  # Gaussians, however many photos come
+        most = cfg.grow_most * cfg.cap  # Gaussians, however many photos come
+        share = photo_share(cfg.cap, self.scan_photos, cfg.grow_times)
+        cap = strategy.cap_max
         have = set(scene.names)
         fresh, seeds = [], []
         seeded = 0
@@ -629,7 +659,9 @@ class Session:
             index = len(scene.images)
             placed = place_camera(scene.transform, view["R"], view["C"])
             camtoworld = torch.from_numpy(placed).float().to(DEVICE)
-            scene.images.append(torch.from_numpy(view["image"]).to(DEVICE))
+            # Kept in ordinary memory, and sent to the GPU for the step that uses it:
+            # a long walk is more photos than the GPU has room for beside the scene.
+            scene.images.append(torch.from_numpy(view["image"]))
             scene.names.append(view["name"])
             scene.camtoworlds = torch.cat([scene.camtoworlds, camtoworld[None]])
             scene.Ks = torch.cat([scene.Ks, torch.from_numpy(view["K"]).float().to(DEVICE)[None]])
@@ -641,13 +673,14 @@ class Session:
             scene.train_idx.append(index)
             fresh.append(index)
 
-            # How much of this photo the scene already covers, on a small picture.
+            # The scene as it is now, from this photo's camera, on a small picture:
+            # what is covered, what it looks like there, and how far away it is.
             small = view["small"]
             height, width = small.shape[:2]
             K = view["K"].copy()
             K[0] *= width / view["image"].shape[1]
             K[1] *= height / view["image"].shape[0]
-            _, alphas, _ = rasterization(
+            renders, alphas, _ = rasterization(
                 means=splats["means"], quats=splats["quats"],
                 scales=torch.exp(splats["scales"]),
                 opacities=torch.sigmoid(splats["opacities"]),
@@ -655,26 +688,33 @@ class Session:
                 viewmats=torch.linalg.inv(camtoworld)[None],
                 Ks=torch.from_numpy(K).float().to(DEVICE)[None],
                 width=width, height=height, sh_degree=cfg.sh_degree,
+                render_mode="RGB+ED",
             )
-            room = most - len(splats["means"]) - seeded
-            found = seed_points(alphas[0, :, :, 0].cpu().numpy(), small, K, placed,
-                                0.3 * scale, 3.0 * scale, min(cfg.grow_per_view, room), rng)
+            drawn = renders[0].cpu().numpy()
+            need = view_need(alphas[0, :, :, 0].cpu().numpy(), drawn[:, :, :3].clip(0, 1), small)
+            start = seeds_now(share, len(splats["means"]) + seeded, cap)
+            found = seed_points(need, drawn[:, :, 3], small, K, placed,
+                                0.3 * scale, 4.0 * scale, start, rng)
             if len(found[0]):
                 seeds.append(found)
                 seeded += len(found[0])
+                # The photo's share of the room to grow, as much of it as it needed,
+                # while there is room: past that its Gaussians come from the rest.
+                cap = min(most, cap + share * len(found[0]) / max(start, 1))
 
         if fresh:
             schedule.extend(step, len(fresh))
             self.total_steps = schedule.total
             strategy.refine_stop_iter = schedule.refine_stop
-            strategy.cap_max = min(most, strategy.cap_max + cfg.grow_per_view * len(fresh))
+            strategy.cap_max = int(min(most, max(cap, len(splats["means"]) + seeded)))
             sampler.add(fresh)
+        moved = 0
         if seeds:
             points = torch.from_numpy(np.concatenate([found[0] for found in seeds]))
             colours = torch.from_numpy(np.concatenate([found[1] for found in seeds]))
             sizes = torch.from_numpy(np.concatenate([found[2] for found in seeds]))
             count = len(points)
-            append_splats(splats, optimizers, {
+            new = {
                 "means": points,
                 "scales": torch.log(sizes.clamp_min(1e-7))[:, None].repeat(1, 3),
                 "quats": torch.rand((count, 4)),
@@ -683,15 +723,32 @@ class Session:
                 "opacities": torch.logit(torch.full((count,), 0.2)),
                 "sh0": ((colours - 0.5) / SH_C0)[:, None, :],
                 "shN": torch.zeros((count, splats["shN"].shape[1], 3)),
-            })
-            self.views["seeded"] += count
+            }
+            # As many as there is room for are added. With the scene at its most, the
+            # rest take the places of the faintest Gaussians anywhere, a few in a
+            # hundred of the scene at a time, so that a walk can go on as long as it
+            # likes and the newest place is never the one left empty.
+            order = torch.randperm(count)
+            added = max(0, min(count, most - len(splats["means"])))
+            moved = min(count - added, len(splats["means"]) * 3 // 100)
+            if added:
+                append_splats(splats, optimizers, {name: value[order[:added]] for name, value in new.items()})
+            if moved:
+                reuse_splats(splats, optimizers,
+                             {name: value[order[added:added + moved]] for name, value in new.items()})
+            seeded = added + moved
+            self.views["seeded"] += seeded
+            self.views["moved"] += moved
         self.views["photos"] = len(scene.images)
         self.views["full"] = len(scene.images) >= cfg.max_views  # no more photos taken
-        self.views["at_cap"] = len(splats["means"]) >= most  # no more room for new places
+        self.views["at_cap"] = strategy.cap_max >= most  # no more room for new places
+        self.views["cap"] = strategy.cap_max
         self.scene_info["images"] = len(scene.images)
         self.count = len(splats["means"])
         print(f"[run {self.run}] step {step}: {len(arrived)} more photos ({len(fresh)} to train on), "
-              f"{seeded} Gaussians to start from, now {schedule.total} steps", flush=True)
+              f"{seeded} Gaussians to start from ({moved} of them moved from elsewhere), "
+              f"room for {strategy.cap_max:,}, now {schedule.total} steps",
+              flush=True)
         return torch.linalg.inv(scene.camtoworlds)
 
     def _train(self):
@@ -707,6 +764,7 @@ class Session:
                             train_idx=list(scene.train_idx), val_idx=list(scene.val_idx))
         self.views["growing"] = grow
         self.views["photos"] = len(scene.images)
+        self.scan_photos = len(scene.train_idx)  # what the scan itself is trained on
         self.scene_info = {
             "name": scene.name, "images": len(scene.images),
             "center": scene.center, "radius": scene.radius, "up": scene.up,
@@ -778,7 +836,7 @@ class Session:
                 tick, tick_step = time.time(), step
 
             i = sampler.next()
-            pixels = scene.images[i][None].float() / 255.0
+            pixels = scene.images[i].to(DEVICE)[None].float() / 255.0
             height, width = pixels.shape[1:3]
             sh_degree = min(step // 1000, cfg.sh_degree)
             for group in optimizers["means"].param_groups:
