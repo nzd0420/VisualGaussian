@@ -49,7 +49,7 @@ class Schedule:
                  end: float = 0.01, hold: float = 0.3):
         self.total = int(max_steps)
         self.steps_per_view, self.tail = steps_per_view, tail
-        self.end = end
+        self.end, self.hold = end, hold
         self.hold_at = math.log(hold) / math.log(end)  # how far down `hold` is, 0..1
         # The rate falls from `since_at` (0..1, at step `since`) to 1 at `total`.
         self.since, self.since_at = 0, 0.0

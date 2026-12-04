@@ -145,6 +145,7 @@ namespace Darkroom
                     footer = scanner.TooFast ? Settings.Say("Turning too fast: slow down", "转得太快了,慢一点")
                         : scanner.Full ? Settings.Say("Enough photos: pull the trigger", "照片够了,扣扳机结束")
                         : scanner.Held ? Settings.Say("No photos while this is asked", "询问期间不拍照")
+                        : scanner.Repeating ? Settings.Say("This view is taken: move on\nTrigger: finish", "这里拍过了,换个位置\n扳机:结束")
                         : Settings.Say("Move slowly around things\nTrigger: finish", "绕着物体慢慢移动\n扳机:结束");
                 }
                 else

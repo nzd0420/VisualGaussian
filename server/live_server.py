@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+import gsplat.strategy.ops as gsplat_ops
 from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
@@ -267,9 +268,9 @@ class TrainConfig:
     # is the most it may come to, and `max_views` the most photos: the first for the
     # headset that has to draw them, the second for this computer's memory.
     grow: bool = False
-    steps_per_view: int = 90
-    grow_times: float = 3.0
-    grow_each: int = 4000  # and never more than this many for one photo
+    steps_per_view: int = 60
+    grow_times: float = 1.5
+    grow_each: int = 2000  # and never more than this many for one photo
     grow_most: int = 4
     max_views: int = 1500
 
@@ -336,10 +337,8 @@ def reuse_splats(splats, optimizers, new: dict) -> int:
     """Put new Gaussians in the places of the faintest ones there are, when the scene
     has as many as it may have: what shows least anywhere is given up for somewhere
     that has nothing. They keep their places in the order, as moved ones do, and the
-    optimizers forget what they knew of them. Returns how many were put."""
+    optimizers forget what they knew of them. Returns which rows they were put in."""
     count = len(new["means"])
-    if count == 0:
-        return 0
     rows = torch.topk(splats["opacities"], count, largest=False).indices
     for name, optimizer in optimizers.items():
         parameter = optimizer.param_groups[0]["params"][0]
@@ -347,7 +346,62 @@ def reuse_splats(splats, optimizers, new: dict) -> int:
         for value in (optimizer.state.get(parameter) or {}).values():
             if torch.is_tensor(value) and value.dim() > 0 and value.shape[0] == parameter.shape[0]:
                 value[rows] = 0
-    return count
+    return rows
+
+
+def own_rates(lead: torch.Tensor, step: int, slope: float, end: float) -> torch.Tensor:
+    """Each Gaussian's own learning rate for its position at this step, as a share of
+    the rate a run starts with.
+
+    In a run that takes no more photos every Gaussian has the same: it falls by the
+    same factor every step, to `end` at the run's last. A run that takes more used to
+    put all of them back to 30% for as long as photos came, so that the new could
+    move; and the old, which had settled, shook with them, as did the noise the
+    strategy adds to positions in proportion. Now each has its own: `lead` is the
+    logarithm of what its rate would have been at step 0, `slope` the logarithm of the
+    factor a step. One that was there from the start has a lead of 0 and is where a
+    plain run would have it; one started for a photo at step s at 30% has a lead that
+    makes it 30% then; neither goes under `end`.
+    """
+    return torch.exp(lead + step * slope).clamp(end, 1.0)
+
+
+@torch.no_grad()
+def inherit_rates(lead: torch.Tensor, before: torch.Tensor, means: torch.Tensor) -> torch.Tensor:
+    """After the strategy has moved faint Gaussians onto others and added copies of
+    some: each moved or new one takes the lead of the one it was put on, which is
+    known by its position, the same to the last bit. `before` is the positions as
+    they were. Returns the leads, as many as there are Gaussians now."""
+    old = len(before)
+    moved = (means[:old] != before).any(dim=1)
+    targets = torch.cat([moved.nonzero().flatten(),
+                         torch.arange(old, len(means), device=means.device)])
+    # A new one that cannot be traced is taken to be as settled as the most settled.
+    grown = torch.cat([lead, lead.new_full((len(means) - old,), float(lead.min()) if old else 0.0)])
+    sources = (~moved).nonzero().flatten()
+    if len(targets) == 0 or len(sources) == 0:
+        return grown
+    weights = torch.tensor([1.0, 3.141592653589793, 7.3890560989306495],
+                           dtype=torch.float64, device=means.device)
+    keys, order = (means[sources].double() @ weights).sort()
+    wanted = means[targets].double() @ weights
+    at = torch.searchsorted(keys, wanted).clamp(max=len(keys) - 1)
+    found = keys[at] == wanted
+    grown[targets[found]] = grown[sources[order[at[found]]]]
+    return grown
+
+
+@torch.no_grad()
+def shake(splats, scaler: torch.Tensor):
+    """The noise the MCMC strategy adds to positions (gsplat's inject_noise_to_position),
+    with a size for each Gaussian instead of one for all."""
+    opacities = torch.sigmoid(splats["opacities"].flatten())
+    covars, _ = gsplat_ops.quat_scale_to_covar_preci(
+        splats["quats"], torch.exp(splats["scales"]),
+        compute_covar=True, compute_preci=False, triu=False)
+    faint = 1.0 / (1.0 + torch.exp(-100.0 * ((1.0 - opacities) - 0.995)))
+    noise = torch.randn_like(splats["means"]) * (faint * scaler).unsqueeze(-1)
+    splats["means"].add_(torch.einsum("bij,bj->bi", covars, noise))
 
 
 @torch.no_grad()
@@ -777,11 +831,15 @@ class Session:
             order = torch.randperm(count)
             added = max(0, min(count, most - len(splats["means"])))
             moved = min(count - added, len(splats["means"]) * 3 // 100)
+            # They start at 30% of the rate a run starts with, whatever the rest is at.
+            lead = math.log(schedule.hold) - step * self.slope
             if added:
                 append_splats(splats, optimizers, {name: value[order[:added]] for name, value in new.items()})
+                self.lead = torch.cat([self.lead, self.lead.new_full((added,), lead)])
             if moved:
-                reuse_splats(splats, optimizers,
-                             {name: value[order[added:added + moved]] for name, value in new.items()})
+                rows = reuse_splats(splats, optimizers,
+                                    {name: value[order[added:added + moved]] for name, value in new.items()})
+                self.lead[rows] = lead
             seeded = added + moved
             self.views["seeded"] += seeded
             self.views["moved"] += moved
@@ -819,7 +877,10 @@ class Session:
             "anchored": scene.anchored,
         }
         splats, optimizers = create_splats(scene, cfg)
-        schedule = Schedule(cfg.max_steps, cfg.steps_per_view)
+        # After the last photo the run goes on for half a plain run's length, and not
+        # less than 500 steps nor more than 3000: what was started last has to settle.
+        schedule = Schedule(cfg.max_steps, cfg.steps_per_view,
+                            tail=min(max(cfg.max_steps // 2, 500), 3000))
         mcmc = cfg.strategy == "mcmc"
         if mcmc:
             # Grow every 50 steps so the cap is reached well before the end of a short run.
@@ -832,8 +893,11 @@ class Session:
                                        reset_every=3000)
             strategy.check_sanity(splats, optimizers)
             strategy_state = strategy.initialize_state(scene_scale=scene.scene_scale)
-        # The positions' learning rate falls to 1% over the run (Schedule).
+        # The positions' learning rate falls to 1% over the run (Schedule). In a run that
+        # takes more photos each Gaussian has its own (own_rates).
         means_lr = optimizers["means"].param_groups[0]["lr"]
+        self.slope = math.log(schedule.end) / max(cfg.max_steps, 1)
+        self.lead = torch.zeros(len(splats["means"]), device=DEVICE)
         viewmats = torch.linalg.inv(scene.camtoworlds)
         sampler = ViewSampler(scene.train_idx, lambda n: torch.randperm(n).tolist(),
                               visits=max(cfg.steps_per_view // 2, 1))
@@ -886,8 +950,14 @@ class Session:
             pixels = scene.images[i].to(DEVICE)[None].float() / 255.0
             height, width = pixels.shape[1:3]
             sh_degree = min(step // 1000, cfg.sh_degree)
+            if grow:
+                rates = own_rates(self.lead, step, self.slope, schedule.end)
+                most_rate = float(rates.max())
+                held = splats["means"].detach().clone()
+            else:
+                most_rate = schedule.factor(step)
             for group in optimizers["means"].param_groups:
-                group["lr"] = means_lr * schedule.factor(step)
+                group["lr"] = means_lr * most_rate
 
             renders, alphas, info = rasterization(
                 means=splats["means"], quats=splats["quats"],
@@ -914,7 +984,25 @@ class Session:
             for optimizer in optimizers.values():
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
-            if mcmc:
+            if grow:
+                with torch.no_grad():
+                    # The step was taken at the rate of the Gaussian with the most:
+                    # each of the others keeps its own share of where it went.
+                    moved_by = splats["means"].data - held
+                    splats["means"].data.copy_(held + moved_by * (rates / most_rate).unsqueeze(-1))
+                    held = splats["means"].detach().clone()
+                    # The strategy moves and adds Gaussians; the noise is added here,
+                    # each Gaussian's by its own rate at the next step.
+                    strategy.step_post_backward(
+                        params=splats, optimizers=optimizers, state=strategy_state,
+                        step=step, info=info, lr=0.0,
+                    )
+                    means = splats["means"].detach()
+                    if len(means) != len(held) or step % strategy.refine_every == 0:
+                        self.lead = inherit_rates(self.lead, held, means)
+                    shake(splats, means_lr * strategy.noise_lr
+                          * own_rates(self.lead, step + 1, self.slope, schedule.end))
+            elif mcmc:
                 # The noise it adds to positions goes by the rate the next step will use.
                 strategy.step_post_backward(
                     params=splats, optimizers=optimizers, state=strategy_state,

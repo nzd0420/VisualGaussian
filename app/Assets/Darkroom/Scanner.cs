@@ -53,16 +53,21 @@ namespace Darkroom
         const float LatencyMs = 27f;
 
         // Photos added while the scene trains.
-        const float MoreEveryMs = 500f;  // between photos: two pairs a second at most
+        const float MoreEveryMs = 450f;  // between photos: as often as in a scan at most
         // How much a photo counts for a view near its own: wholly at its own place looking
         // its own way, less with distance and with turning, nothing from this far or
         // turned this much. A view with photos that count for less than `Covered` between
-        // them is one to photograph: on its own a photo covers 0.3 m, or 30 degrees.
-        const float NearMetres = 0.6f, AlikeDegrees = 60f, Covered = 0.5f;
+        // them is one to photograph. While the scene trains a photo covers 0.15 m on its
+        // own, or 30 degrees: walking gives photos as close together as a scan's.
+        const float NearMetres = 0.3f, AlikeDegrees = 60f, Covered = 0.5f;
         // And none is added until the head has gone this far from where the last photo
         // was taken: turning on the spot shows new views but gives nothing to measure
         // their distance by, and what is built from such photos hangs in the air.
-        const float WalkedMetres = 0.3f;
+        const float WalkedMetres = 0.15f;
+        // In a scan a photo covers 0.1 m, or 10 degrees: moving slowly it is one every
+        // `EveryMs` as it always was, and standing still it is none, where it used to be
+        // the same photo twice a second for as long as one stood.
+        const float ScanNearMetres = 0.2f, ScanAlikeDegrees = 20f;
         const int MaxBehind = 12;         // photos not yet sent: more than this, take none
         const float PieceEveryMs = 1000f; // between pieces of the head's path
         const float PieceForMs = 6000f;   // after a photo, pieces go on being sent this long
@@ -177,6 +182,9 @@ namespace Darkroom
         /// looking at that and pointing a controller at it, and a photo then would be of the
         /// controller, held up in front of the cameras.</summary>
         public bool Held => Menu.HasInput || NowMs < heldUntil;
+        /// <summary>In a scan: this view is photographed already, and none is taken until
+        /// the head moves on or turns.</summary>
+        public bool Repeating { get; private set; }
 
         double heldUntil; // and for a moment after it closes, while the hand comes down
         Vector3 lastPhotoAt; // where the head was for the last photo, in the room
@@ -436,12 +444,19 @@ namespace Darkroom
             }
             NotePose();
             if (Menu.IsOpen) heldUntil = NowMs + 1200.0;
-            bool due = State == Phase.Scanning ? !Full && !Held && NowMs - photoAt >= EveryMs : WantsMore();
+            Transform eyes = Camera.main != null ? Camera.main.transform : null;
+            // In a scan too, only a view that is not photographed already.
+            Repeating = State == Phase.Scanning && eyes != null && views.Count > 0
+                && Coverage(Room.Point(eyes.position), Room.Direction(eyes.forward),
+                            ScanNearMetres, ScanAlikeDegrees) >= Covered;
+            bool due = State == Phase.Scanning
+                ? !Full && !Held && !Repeating && NowMs - photoAt >= EveryMs
+                : WantsMore();
             if (due && !TooFast && taken.Count == 0 && encoding < MaxEncoding)
             {
-                // While photos are only now and then asked for, a long time with none is
-                // no sign that the cameras have stopped.
-                if (State != Phase.Scanning && NowMs - photoAt > StaleMs) freshAt = NowMs;
+                // Photos are asked for only when there is something new to take: a long
+                // time with none is no sign that the cameras have stopped.
+                if (NowMs - photoAt > StaleMs) freshAt = NowMs;
                 photoAt = NowMs;
                 Guard("taking a photo", Photograph);
             }
@@ -901,7 +916,7 @@ namespace Darkroom
             if (head == null) return false;
             Vector3 here = Room.Point(head.position);
             if (views.Count > 0 && (here - lastPhotoAt).sqrMagnitude < WalkedMetres * WalkedMetres) return false;
-            return Coverage(here, Room.Direction(head.forward)) < Covered;
+            return Coverage(here, Room.Direction(head.forward), NearMetres, AlikeDegrees) < Covered;
         }
 
         /// <summary>
@@ -910,9 +925,9 @@ namespace Darkroom
         /// up. So it is the density of photos round this view, and a place between a few
         /// photos is covered though none of them is close. Stops counting at `Covered`.
         /// </summary>
-        float Coverage(Vector3 position, Vector3 forward)
+        float Coverage(Vector3 position, Vector3 forward, float nearMetres, float alikeDegrees)
         {
-            float near = NearMetres * NearMetres, least = Mathf.Cos(AlikeDegrees * Mathf.Deg2Rad), sum = 0f;
+            float near = nearMetres * nearMetres, least = Mathf.Cos(alikeDegrees * Mathf.Deg2Rad), sum = 0f;
             foreach (var (p, f) in views)
             {
                 float apart = (p - position).sqrMagnitude;
@@ -920,7 +935,7 @@ namespace Darkroom
                 float along = Vector3.Dot(f, forward);
                 if (along <= least) continue;
                 float turned = Mathf.Acos(Mathf.Clamp(along, -1f, 1f)) * Mathf.Rad2Deg;
-                sum += (1f - Mathf.Sqrt(apart) / NearMetres) * (1f - turned / AlikeDegrees);
+                sum += (1f - Mathf.Sqrt(apart) / nearMetres) * (1f - turned / alikeDegrees);
                 if (sum >= Covered) break;
             }
             return sum;

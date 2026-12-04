@@ -394,12 +394,12 @@ size where it was scanned, never one over the other.
 | Menu button (left controller) | Open and close the menu |
 
 **Walking on.** Once the scan is training you can walk on, into a room it did not cover,
-and press nothing. Once you have walked 0.3 m from the last photo, wherever your head
-sees the place from somewhere with too few photos near it, the app takes one, at most two pairs a second, and a small mark flashes at the
+and press nothing. Once you have walked 0.15 m from the last photo, wherever your head
+sees the place from somewhere with too few photos near it, the app takes one, at most a pair every 450 ms, and a small mark flashes at the
 lower right of the view. Every photo there is, of the scan and since, counts for a view
-as much as it is near it and looks the same way (nothing from 0.6 m off or turned 60
+as much as it is near it and looks the same way (nothing from 0.3 m off or turned 60
 degrees), and they add up: so it is the density of photos that decides, about one every
-0.3 m walked. Turning on the spot takes none: such photos show new views with nothing
+0.15 m walked, which is what a scan walked slowly gives. Turning on the spot takes none: such photos show new views with nothing
 to tell their distance by, and what is built from them hangs in the air. Each
 goes to the server with the piece of the head's path around it; the server gives it its
 pose in the scan's own coordinates and adds it to the run in progress. Where the photo
@@ -407,10 +407,13 @@ sees nothing built yet, or sees the wrong thing (the room behind a wall that is 
 yet), new Gaussians are started along its rays, at the distance the headset's two
 cameras measure between them: the photo is compared with the one the other camera took
 at the same moment, 6 cm to the side, and a bare wall takes the distance of the nearest
-edge that can be measured. Every photo to train on makes the run 90
-steps longer and is owed three times as many Gaussians as a photo of the scan has, and
-not more than 4,000: with 300,000 set and 240 photos to train on in the scan, 3,750 a
-photo. The scene may come to four
+edge that can be measured. Every photo to train on makes the run 60
+steps longer and is owed one and a half times as many Gaussians as a photo of the scan
+has, and not more than 2,000: with 300,000 set and 240 photos to train on in the scan,
+1,875 a photo. The Gaussians started for a photo move at 30% of the rate a run starts
+with and settle from there; those that were there keep the rate they had come down to,
+so what is built stays as still as in a run that takes no more photos, while the new
+part takes shape. After the last photo the run goes on for half a plain run's length. The scene may come to four
 times the number set; after that a new place takes the faintest Gaussians from the rest
 of the scene, so however far you walk, the last place is as dense as the first. So the
 scene grows where you go, while the first room keeps training. Looking round the
@@ -450,7 +453,9 @@ resizing the hologram with the grips, which the web viewer has, is not there yet
 
 **Scanning** sends the server what the web viewer sends, so the server turns it into a
 training scene the same way: photos from both passthrough cameras, about one from each
-every 450 ms (none while the head turns faster than 40 degrees a second), and the head's
+every 450 ms (none while the head turns faster than 40 degrees a second, and none of a
+view that is photographed already: standing still takes nothing until the head has moved
+0.1 m or turned 10 degrees), and the head's
 pose on every frame. Unity's OpenXR Meta package gives the pictures, their intrinsics and
 their timestamps but no camera pose, which is why the pose again comes from the head's
 path and the lens positions in `scripts/quest_cameras.json`. The app sends each photo's
