@@ -13,6 +13,7 @@ be checked on a computer without a GPU (scripts/growth_check.py):
   MomentSplit   which of the new photos are held out
   place_camera  a new photo's camera, in the coordinates the scene is trained in
   view_need     where a new photo needs Gaussians: nothing built there, or the wrong thing
+  pair_depths   how far away things are, from the two photos taken at one moment
   seed_points   where to put new Gaussians for a photo
   photo_share   how many Gaussians a new photo is owed, for the scene to be as dense
                 where the wearer went later as where the scan was made
@@ -199,7 +200,8 @@ def view_need(alpha: np.ndarray, render: np.ndarray, photo: np.ndarray, wrong: f
 
 def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.ndarray,
                 camtoworld: np.ndarray, near: float, far: float, most: int,
-                rng: np.random.Generator, least: float = 0.02, low: float = 0.2):
+                rng: np.random.Generator, least: float = 0.02, low: float = 0.2,
+                told: tuple | None = None):
     """Starting points for new Gaussians for a new photo, put where it needs them.
 
     `need` [h, w] is view_need's answer, `depth` [h, w] the distance at which the scene
@@ -212,9 +214,13 @@ def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.
     under `least` (the edges of things always need a little).
 
     Where: on rays through pixels picked in proportion to their need, in the photo's
-    colour there. How far along the ray: where something close to right is drawn
-    already, about as far as that is; elsewhere anywhere from `near` to `far`, as a
-    scan's first points are.
+    colour there. How far along the ray, best first: as far as the headset's two
+    cameras measure the nearest pixel that they can measure (`told`: pixel columns,
+    rows and distances, from pair_depths), a bare wall taking the distance of the edge
+    nearest it; where something close to right is drawn already, about as far as that
+    is; and failing both anywhere from `near` to `far`, as a scan's first points are.
+    Only the last is a guess, and a guess that is wrong stays in the air where it was
+    put for as long as no other photo looks through it.
 
     Returns positions [n, 3], colours [n, 3] in 0..1, and a size for each: a third of
     the distance between neighbouring points, as seen from the camera, at its depth.
@@ -235,6 +241,10 @@ def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.
     drawn = np.asarray(depth, np.float64)[rows, columns]
     there = (need[rows, columns] < 0.5) & (drawn > near * 0.5) & (drawn < far * 4.0)
     distance = np.where(there, drawn * rng.uniform(0.9, 1.1, count), rng.uniform(near, far, count))
+    if told is not None and len(told[0]) >= 8:
+        told_u, told_v, told_far = (np.asarray(part, np.float64) for part in told)
+        nearest = ((u[:, None] - told_u[None, :]) ** 2 + (v[:, None] - told_v[None, :]) ** 2).argmin(axis=1)
+        distance = told_far[nearest] * rng.uniform(0.92, 1.08, count)
     in_camera = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(count)], axis=1)
     in_camera *= distance[:, None]
     positions = in_camera @ camtoworld[:3, :3].T + camtoworld[:3, 3]
@@ -245,13 +255,91 @@ def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.
             sizes.astype(np.float32))
 
 
-def photo_share(cap: int, photos: int, times: float = 2.0) -> float:
+def pair_depths(u: np.ndarray, v: np.ndarray, image: np.ndarray, K: np.ndarray,
+                camtoworld: np.ndarray, other: np.ndarray, other_K: np.ndarray,
+                other_camtoworld: np.ndarray, near: float, far: float,
+                reach: int = 4, texture: float = 3.0) -> np.ndarray:
+    """How far away the things at pixels (`u`, `v`) of a photo are, from the photo the
+    headset's other camera took at the same moment: nan where that cannot be told.
+
+    The two cameras are 6 cm apart, so a thing shows a little to one side in the other
+    photo, the more the nearer it is. Each distance from `near` to `far`, in steps of a
+    pixel of that shift, is tried: the pixel is put at that distance, looked up in the
+    other photo, and the patches round the two compared, each less its own mean, as the
+    two cameras do not expose alike. The distance that fits best is the answer if the
+    patch has something to tell by (`texture`, in grey levels of 255: a bare wall has
+    not), fits well, and fits clearly better than any other distance.
+
+    `image` and `other` are [h, w, 3] in 0..255, the `K`s their intrinsics, the
+    `camtoworld`s 4x4 in any one set of coordinates (only the one relative to the other
+    matters). Distances are along the camera's axis, in those coordinates' units.
+    """
+    u, v = np.asarray(u, np.float64), np.asarray(v, np.float64)
+    count = len(u)
+    answer = np.full(count, np.nan)
+    if count == 0:
+        return answer
+    grey = np.asarray(image, np.float32).mean(axis=-1)
+    grey_other = np.asarray(other, np.float32).mean(axis=-1)
+    height, width = grey.shape
+    other_height, other_width = grey_other.shape
+    offsets = np.arange(-reach, reach + 1, 2)
+    dx, dy = [a.ravel() for a in np.meshgrid(offsets, offsets)]
+    columns, rows = np.rint(u).astype(np.int64), np.rint(v).astype(np.int64)
+    inside = (columns >= reach) & (columns < width - reach) & (rows >= reach) & (rows < height - reach)
+    patch = grey[np.clip(rows[:, None] + dy, 0, height - 1), np.clip(columns[:, None] + dx, 0, width - 1)]
+    patch = patch - patch.mean(axis=1, keepdims=True)
+    contrast = np.abs(patch).mean(axis=1)
+
+    # From this camera to the other, and the shift of a pixel for each distance tried.
+    across = np.linalg.inv(other_camtoworld) @ camtoworld
+    apart = float(np.linalg.norm(across[:3, 3]))
+    shifts = int(K[0, 0] * apart * (1.0 / near - 1.0 / far)) + 2
+    if apart <= 0.0 or shifts < 3:
+        return answer
+    inverse = np.linspace(1.0 / far, 1.0 / near, shifts)
+    rays = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(count)], axis=1)
+    turned = rays @ across[:3, :3].T
+    costs = np.full((shifts, count), np.inf, np.float32)
+    for k, one in enumerate(inverse):
+        there = turned / one + across[:3, 3]
+        depth = np.maximum(there[:, 2], 1e-6)
+        c = np.rint(other_K[0, 0] * there[:, 0] / depth + other_K[0, 2]).astype(np.int64)
+        r = np.rint(other_K[1, 1] * there[:, 1] / depth + other_K[1, 2]).astype(np.int64)
+        seen = (there[:, 2] > 0) & (c >= reach) & (c < other_width - reach) & (r >= reach) & (r < other_height - reach)
+        if not seen.any():
+            continue
+        twin = grey_other[r[seen, None] + dy, c[seen, None] + dx]
+        twin = twin - twin.mean(axis=1, keepdims=True)
+        costs[k, seen] = np.abs(twin - patch[seen]).mean(axis=1)
+
+    best = costs.argmin(axis=0)
+    fit = costs[best, np.arange(count)]
+    # The best of the distances not next to the best one: it has to be clearly worse.
+    steps = np.arange(shifts)[:, None]
+    rest = np.where(np.abs(steps - best[None, :]) <= 2, np.inf, costs).min(axis=0)
+    sure = (inside & np.isfinite(fit) & (contrast >= texture) & (fit < 0.5 * contrast)
+            & (fit < 0.8 * rest) & (best > 0) & (best < shifts - 1))
+    # Between the steps, where a parabola through the best and its neighbours is lowest.
+    k = np.clip(best, 1, shifts - 2)
+    before, after = costs[k - 1, np.arange(count)], costs[k + 1, np.arange(count)]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        bend = before - 2.0 * fit + after
+        nudge = np.where(np.isfinite(bend) & (bend > 1e-6), 0.5 * (before - after) / bend, 0.0)
+    nudge = np.clip(np.nan_to_num(nudge), -0.5, 0.5)
+    found = inverse[k] + nudge * (inverse[1] - inverse[0])
+    answer[sure] = 1.0 / found[sure]
+    return answer
+
+
+def photo_share(cap: int, photos: int, times: float = 2.0, most: float = math.inf) -> float:
     """How many Gaussians a photo added later is owed, when the run is full grown: as
     many as each photo of the scan has (`cap` Gaussians over `photos` to train on),
-    `times` over. More than the same, because the scan photographs twice a second
+    `times` over, and not more than `most`: a scan of ten seconds from one spot has
+    thousands of Gaussians a photo, and that is not a density to carry through a house. More than the same, because the scan photographs twice a second
     whatever is in front of it, and a photo is added only from a view that has too few
     near it: each added photo stands for more of the place than a scan's does."""
-    return times * cap / max(photos, 1)
+    return min(times * cap / max(photos, 1), most)
 
 
 def seeds_now(share: float, count: int, cap: int) -> int:

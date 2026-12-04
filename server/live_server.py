@@ -34,8 +34,9 @@ import torch.nn.functional as F
 from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
-from growth import (MomentSplit, Schedule, ViewSampler, photo_share, place_camera,
-                    seed_points, seeds_now, split_views, transform_scale, view_need)
+from growth import (MomentSplit, Schedule, ViewSampler, moment_of, pair_depths, photo_share,
+                    place_camera, seed_points, seeds_now, split_views, transform_scale,
+                    view_need)
 
 try:
     from fused_ssim import fused_ssim
@@ -268,6 +269,7 @@ class TrainConfig:
     grow: bool = False
     steps_per_view: int = 90
     grow_times: float = 3.0
+    grow_each: int = 4000  # and never more than this many for one photo
     grow_most: int = 4
     max_views: int = 1500
 
@@ -625,6 +627,42 @@ class Session:
             if keep:
                 self.recording = recorder.name
 
+    def _measure(self, view: dict, placed: np.ndarray, twins: dict, scene: Scene,
+                 scale: float, width: int, height: int):
+        """How far away things are in a new photo, at the points of a grid, from the
+        photo its twin camera took at the same moment (growth.pair_depths). Returns
+        columns and rows on the small picture and distances in the scene's units, for
+        the points that could be measured, or None with no twin or too few of them."""
+        side, _, number = Path(view["name"]).stem.partition("_")
+        other_name = f"{'right' if side == 'left' else 'left'}_{number}.jpg"
+        if side not in ("left", "right") or not number:
+            return None
+        other = twins.get((moment_of(other_name), other_name))
+        if other is not None:
+            other_image, other_K = other["image"], other["K"]
+            other_placed = place_camera(scene.transform, other["R"], other["C"])
+        elif other_name in scene.names:
+            index = scene.names.index(other_name)
+            other_image = scene.images[index].cpu().numpy()
+            other_K = scene.Ks[index].cpu().numpy().astype(np.float64)
+            other_placed = scene.camtoworlds[index].cpu().numpy().astype(np.float64)
+        else:
+            return None
+        image = view["image"]
+        tall, wide = image.shape[:2]
+        columns, rows = np.meshgrid(np.linspace(12, wide - 13, 40), np.linspace(12, tall - 13, 40))
+        columns, rows = columns.ravel(), rows.ravel()
+        try:
+            far = pair_depths(columns, rows, image, view["K"], placed, other_image, other_K,
+                              other_placed, 0.3 * scale, 8.0 * scale, reach=6)
+        except Exception:  # a photo is never lost to this: it is put by guess instead
+            print(f"[run {self.run}] measuring {view['name']} failed:\n{traceback.format_exc()}", flush=True)
+            return None
+        sure = np.isfinite(far)
+        if sure.sum() < 8:
+            return None
+        return columns[sure] * width / wide, rows[sure] * height / tall, far[sure]
+
     @torch.no_grad()
     def _take_in(self, scene: Scene, splats, optimizers, strategy, schedule: Schedule,
                  sampler: ViewSampler, split: MomentSplit, step: int, rng) -> torch.Tensor:
@@ -647,9 +685,13 @@ class Session:
             arrived, self.incoming = self.incoming, []
         scale = transform_scale(scene.transform)
         most = cfg.grow_most * cfg.cap  # Gaussians, however many photos come
-        share = photo_share(cfg.cap, self.scan_photos, cfg.grow_times)
+        share = photo_share(cfg.cap, self.scan_photos, cfg.grow_times, cfg.grow_each)
         cap = strategy.cap_max
         have = set(scene.names)
+        # The photo the other camera took at the same moment, to measure distances by:
+        # it comes with this one or has come before it.
+        twins = {(moment_of(view["name"]), view["name"]): view for view in arrived}
+        measured = 0
         fresh, seeds = [], []
         seeded = 0
         for view in arrived:
@@ -693,8 +735,12 @@ class Session:
             drawn = renders[0].cpu().numpy()
             need = view_need(alphas[0, :, :, 0].cpu().numpy(), drawn[:, :, :3].clip(0, 1), small)
             start = seeds_now(share, len(splats["means"]) + seeded, cap)
+            told = None
+            if start > 0 and float(need.mean()) >= 0.02:
+                told = self._measure(view, placed, twins, scene, scale, width, height)
+                measured += told is not None
             found = seed_points(need, drawn[:, :, 3], small, K, placed,
-                                0.3 * scale, 4.0 * scale, start, rng)
+                                0.3 * scale, 4.0 * scale, start, rng, told=told)
             if len(found[0]):
                 seeds.append(found)
                 seeded += len(found[0])
@@ -746,7 +792,8 @@ class Session:
         self.scene_info["images"] = len(scene.images)
         self.count = len(splats["means"])
         print(f"[run {self.run}] step {step}: {len(arrived)} more photos ({len(fresh)} to train on), "
-              f"{seeded} Gaussians to start from ({moved} of them moved from elsewhere), "
+              f"{seeded} Gaussians to start from ({moved} of them moved from elsewhere, "
+              f"distances measured for {measured} photos), "
               f"room for {strategy.cap_max:,}, now {schedule.total} steps",
               flush=True)
         return torch.linalg.inv(scene.camtoworlds)

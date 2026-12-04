@@ -394,23 +394,28 @@ size where it was scanned, never one over the other.
 | Menu button (left controller) | Open and close the menu |
 
 **Walking on.** Once the scan is training you can walk on, into a room it did not cover,
-and press nothing. Wherever your head sees the place from somewhere with too few photos
-near it, the app takes one, at most two pairs a second, and a small mark flashes at the
+and press nothing. Once you have walked 0.3 m from the last photo, wherever your head
+sees the place from somewhere with too few photos near it, the app takes one, at most two pairs a second, and a small mark flashes at the
 lower right of the view. Every photo there is, of the scan and since, counts for a view
 as much as it is near it and looks the same way (nothing from 0.6 m off or turned 60
 degrees), and they add up: so it is the density of photos that decides, about one every
-0.3 m walked and every 30 degrees turned. Each
+0.3 m walked. Turning on the spot takes none: such photos show new views with nothing
+to tell their distance by, and what is built from them hangs in the air. Each
 goes to the server with the piece of the head's path around it; the server gives it its
 pose in the scan's own coordinates and adds it to the run in progress. Where the photo
 sees nothing built yet, or sees the wrong thing (the room behind a wall that is not built
-yet), new Gaussians are started along its rays. Every photo to train on makes the run 90
-steps longer and is owed three times as many Gaussians as a photo of the scan has: with
-300,000 set and 240 photos to train on in the scan, 3,750 a photo. The scene may come to four
+yet), new Gaussians are started along its rays, at the distance the headset's two
+cameras measure between them: the photo is compared with the one the other camera took
+at the same moment, 6 cm to the side, and a bare wall takes the distance of the nearest
+edge that can be measured. Every photo to train on makes the run 90
+steps longer and is owed three times as many Gaussians as a photo of the scan has, and
+not more than 4,000: with 300,000 set and 240 photos to train on in the scan, 3,750 a
+photo. The scene may come to four
 times the number set; after that a new place takes the faintest Gaussians from the rest
 of the scene, so however far you walk, the last place is as dense as the first. So the
 scene grows where you go, while the first room keeps training. Looking round the
-room already scanned takes almost nothing, standing still takes nothing, and looking
-round from one spot takes a dozen or two and then no more. It works after the run has finished too: it is taken up again. "Add photos
+room already scanned takes almost nothing, and standing in one place takes nothing,
+however much you look round: a place is photographed by walking in it. It works after the run has finished too: it is taken up again. "Add photos
 as I walk on" in the menu turns it off and on, and the status panel counts the photos
 added. A server from before this was written is noticed and simply not sent any.
 

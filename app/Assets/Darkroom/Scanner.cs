@@ -59,6 +59,10 @@ namespace Darkroom
         // turned this much. A view with photos that count for less than `Covered` between
         // them is one to photograph: on its own a photo covers 0.3 m, or 30 degrees.
         const float NearMetres = 0.6f, AlikeDegrees = 60f, Covered = 0.5f;
+        // And none is added until the head has gone this far from where the last photo
+        // was taken: turning on the spot shows new views but gives nothing to measure
+        // their distance by, and what is built from such photos hangs in the air.
+        const float WalkedMetres = 0.3f;
         const int MaxBehind = 12;         // photos not yet sent: more than this, take none
         const float PieceEveryMs = 1000f; // between pieces of the head's path
         const float PieceForMs = 6000f;   // after a photo, pieces go on being sent this long
@@ -175,6 +179,7 @@ namespace Darkroom
         public bool Held => Menu.HasInput || NowMs < heldUntil;
 
         double heldUntil; // and for a moment after it closes, while the hand comes down
+        Vector3 lastPhotoAt; // where the head was for the last photo, in the room
         public bool Full => Photos >= Settings.MaxPhotos;
 
         static double NowMs => System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0
@@ -529,7 +534,11 @@ namespace Darkroom
                 freshAt = NowMs;
                 if (Note.StartsWith("the cameras", StringComparison.Ordinal)) Note = "";
                 Transform head = Camera.main != null ? Camera.main.transform : null;
-                if (head != null) views.Add((Room.Point(head.position), Room.Direction(head.forward)));
+                if (head != null)
+                {
+                    lastPhotoAt = Room.Point(head.position);
+                    views.Add((lastPhotoAt, Room.Direction(head.forward)));
+                }
                 if (State != Phase.Scanning)
                 {
                     moreUntil = NowMs + PieceForMs;
@@ -873,12 +882,12 @@ namespace Darkroom
         // ---- photos added while the scene trains
 
         /// <summary>
-        /// Whether to take a photo now, the scene being in training: only of a view that
-        /// has too few photos near it (Coverage). In the room that was scanned almost
-        /// every view has plenty and none is taken; through the door there are none, and
-        /// they are taken as fast as the limit allows, about one every 0.3 m walked and
-        /// every 30 degrees turned. Standing still and looking the same way takes none,
-        /// and looking round from one spot takes a dozen or two and then no more.
+        /// Whether to take a photo now, the scene being in training: only after walking
+        /// on from the last photo, and only of a view that has too few photos near it
+        /// (Coverage). In the room that was scanned almost every view has plenty and
+        /// none is taken; through the door there are none, and one is taken about every
+        /// 0.3 m walked, of whatever is looked at. Standing in one place takes none,
+        /// however much the head turns: a place is photographed by walking in it.
         /// </summary>
         bool WantsMore()
         {
@@ -889,8 +898,10 @@ namespace Darkroom
             // Not faster than the link carries them away.
             if (waiting.Count + sending.Count >= MaxBehind) return false;
             Transform head = Camera.main != null ? Camera.main.transform : null;
-            return head != null
-                && Coverage(Room.Point(head.position), Room.Direction(head.forward)) < Covered;
+            if (head == null) return false;
+            Vector3 here = Room.Point(head.position);
+            if (views.Count > 0 && (here - lastPhotoAt).sqrMagnitude < WalkedMetres * WalkedMetres) return false;
+            return Coverage(here, Room.Direction(head.forward)) < Covered;
         }
 
         /// <summary>

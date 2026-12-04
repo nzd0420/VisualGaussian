@@ -35,8 +35,8 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import webxr_scan  # noqa: E402
-from growth import (MomentSplit, Schedule, ViewSampler, photo_share, place_camera, seed_points,  # noqa: E402
-                    seeds_now, split_views, transform_scale, view_need)
+from growth import (MomentSplit, Schedule, ViewSampler, pair_depths, photo_share,  # noqa: E402
+                    place_camera, seed_points, seeds_now, split_views, transform_scale, view_need)
 from webxr_scan import Lens, PoseHistory, Scans  # noqa: E402
 
 checks = 0
@@ -255,8 +255,32 @@ def seeds():
     check(len(seed_points(np.ones((height, width)), depth, colours, K, camtoworld, 0.6, 6.0, 0, rng)[0]) == 0,
           "and none when the scene is full")
 
+    # Distances from the two cameras' photos of one moment: a wall with a pattern on it
+    # 2 m off, seen by two cameras 6.4 cm apart, is 16 pixels across in the other photo.
+    side, focal, gap, wall = 240, 500.0, 0.064, 2.0
+    pattern = rng.uniform(0, 255, (side // 4, side // 4 + 8, 1)).repeat(4, axis=0).repeat(4, axis=1)
+    pattern = np.repeat(pattern, 3, axis=2)
+    shift = int(round(focal * gap / wall))
+    one, other = pattern[:, :side], pattern[:, shift:shift + side]
+    lens = np.array([[focal, 0.0, side / 2], [0.0, focal, side / 2], [0.0, 0.0, 1.0]])
+    here, there = np.eye(4), np.eye(4)
+    there[0, 3] = gap  # the other camera is to the right: things show further left in it
+    us, vs = [a.ravel() for a in np.meshgrid(np.linspace(20, side - 21, 12), np.linspace(20, side - 21, 12))]
+    far = pair_depths(us, vs, one, lens, here, other, lens, there, 0.3, 8.0)
+    check(np.isfinite(far).mean() > 0.9, "a patterned wall is measured nearly everywhere")
+    check(np.nanmax(np.abs(far - wall)) < 0.1, "and at the distance it is, to 10 cm")
+    bare = np.full((side, side, 3), 128.0)
+    check(not np.isfinite(pair_depths(us, vs, bare, lens, here, bare, lens, there, 0.3, 8.0)).any(),
+          "a bare wall is not measured at all")
+    sure = np.isfinite(far)
+    put = seed_points(np.ones((side, side)), np.zeros((side, side)), one, lens, here, 0.3, 4.0, 500, rng,
+                      told=(us[sure], vs[sure], far[sure]))
+    check(len(put[0]) == 500 and np.abs(put[0][:, 2] - wall).max() < 0.25,
+          "Gaussians for a photo are put at the distances measured, not anywhere along the ray")
+
     # As dense where the wearer went later as where the scan was made.
     check(photo_share(300_000, 200) == 3000.0, "a photo is owed what a scan's has, twice over")
+    check(photo_share(300_000, 30, 3.0, 4000) == 4000, "but no more than is set, after a scan of a few photos")
     check(seeds_now(3000.0, 300_000, 300_000) == 3000, "all of it at once in a run full grown")
     check(seeds_now(3000.0, 60_000, 300_000) == 600, "a fifth of it in a run a fifth grown")
     # Photos pour in while the run is a fifth grown; then every part grows alike to the cap.
