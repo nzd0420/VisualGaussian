@@ -474,7 +474,10 @@ after that are in other coordinates than the scan they join. So when a scan star
 app makes a spatial anchor there (`Room.cs`), which the headset keeps on the same spot of
 the real room. Head poses are sent, and the scene is drawn, relative to that anchor. The
 log says when the coordinates moved and by how much. A scene trained before the app was
-last started has no anchor, and goes by the headset's coordinates as before.
+last started has no anchor, and goes by the headset's coordinates as before. One anchor
+holds what is near it, and a scene may go on for tens of metres: so another is made
+wherever the wearer is 3 m from all there are (48 at most), each noted with where it is
+relative to the first, and the room is taken from the one nearest the head.
 
 The status panel floats low in the view, in front of the eyes, and A or X puts it away
 and brings it back; starting a scan brings it back. It is not on a controller, since a
@@ -587,7 +590,8 @@ Training server:
 | `POST /api/views` | `{"scene": "...", "views": [...]}`: more photos, with their poses, for the run in progress (started with `"grow": true`) |
 | `POST /api/stop` | Stop the current run |
 | `POST /api/reset` | Stop, and drop the run so viewers have nothing left to show |
-| `GET /api/stream?id=V` | Frame stream for viewer `V` |
+| `GET /api/runs` | What the last ten runs came to: the status of each as it ended, kept in `summaries.jsonl` beside the recordings, so that a reset leaves something to read |
+| `GET /api/stream?id=V` | Frame stream for viewer `V`; with `&centres=box`, positions in a box where the run has one (below) |
 | `POST /api/ack?id=V&run=R&seq=N` | Viewer `V` has drawn frame `N` of run `R` |
 | `GET /api/recordings`, `GET /api/recording/NAME` | Finished recordings; download one (supports `Range`) |
 
@@ -612,6 +616,15 @@ little-endian u32 header length, a JSON header, then `bytes` of payload. A paylo
 16 columns of `gaussians` bytes each, deflated; adding them (mod 256) to the previous
 frame's rows gives the new frame. `"pace": true` makes training wait for the viewer so
 that every 20th step is shown live, at the cost of a run about three times longer.
+
+A Gaussian's position is three 16-bit floats, which are exact to one part in two thousand
+of the distance from the origin: 3 mm at 5 m, 15 mm at 30 m. A run that takes more photos
+goes as far as its wearer walks, so for a viewer that asks (`centres=box`, as the app
+does) its frames carry `"centres": [x, y, z, step]` in the header, and each position is
+three unsigned 16-bit whole numbers instead: corner + step × them. The box is twice the
+size of where nearly all the Gaussians are, and is kept until they come near its edge, so
+every position is exact to the box's size over 65536, under a millimetre for 50 m. A
+viewer that does not ask, and a recording, get floats as before.
 
 ## Limitations
 

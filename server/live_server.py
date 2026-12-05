@@ -283,8 +283,12 @@ def _knn_mean_dist(points: torch.Tensor) -> torch.Tensor:
     return torch.from_numpy(np.sqrt((distances[:, 1:] ** 2).mean(axis=-1))).float()
 
 
-def create_splats(scene: Scene, cfg: TrainConfig):
+def create_splats(scene: Scene, cfg: TrainConfig, reach: float | None = None):
+    """The scan's first points as Gaussians, and an optimizer for each of their
+    parameters. `reach` is how far the cameras go from the middle of them, which the
+    positions' learning rate goes by; the scan's own unless given."""
     mcmc = cfg.strategy == "mcmc"
+    reach = scene.scene_scale if reach is None else reach
     points, rgbs = scene.points, scene.points_rgb
     dist = _knn_mean_dist(points).clamp_min(1e-7)
     scales = torch.log(dist * (0.1 if mcmc else 1.0)).unsqueeze(-1).repeat(1, 3)
@@ -292,7 +296,7 @@ def create_splats(scene: Scene, cfg: TrainConfig):
     colors = torch.zeros((count, (cfg.sh_degree + 1) ** 2, 3))
     colors[:, 0, :] = (rgbs - 0.5) / SH_C0
     params = [
-        ("means", points, 1.6e-4 * scene.scene_scale),
+        ("means", points, 1.6e-4 * reach),
         ("scales", scales, 5e-3),
         ("quats", torch.rand((count, 4)), 1e-3),
         ("opacities", torch.logit(torch.full((count,), 0.5 if mcmc else 0.1)), 5e-2),
@@ -405,12 +409,45 @@ def shake(splats, scaler: torch.Tensor):
 
 
 @torch.no_grad()
-def pack_frame(splats, min_alpha: float = 0.02) -> tuple[bytes, int]:
+def frame_box(means: torch.Tensor, box: list | None) -> list:
+    """The box that positions are sent in, as [x, y, z of its low corner, step]: a
+    position is sent as three whole numbers 0..65535, each times the step from the corner.
+
+    A half-precision number, which is what a plain run sends, is exact to one part in
+    two thousand of how far the position is from the origin: 3 mm at 5 m, 15 mm at 30 m.
+    That is no way to send a scene that grows as far as its wearer walks. In a box every
+    position is as exact as every other, to the box's size over 65536: under a
+    millimetre for 50 m.
+
+    The box is taken from where nearly all the Gaussians are (a few fly far off, and one
+    of those would otherwise set its size), half as large again on every side, and is
+    kept until they come within a tenth of its edge: a new box changes every position
+    sent, and so costs a whole frame instead of a difference.
+    """
+    some = means if len(means) <= 200_000 else means[torch.randint(len(means), (200_000,), device=means.device)]
+    edges = torch.tensor([0.002, 0.998], device=means.device)
+    low, high = torch.quantile(some.float(), edges, dim=0).cpu().numpy().astype(np.float64)
+    if box is not None:
+        corner, side = np.asarray(box[:3]), box[3] * 65535.0
+        margin = 0.1 * side
+        if (low >= corner + margin).all() and (high <= corner + side - margin).all():
+            return box
+    side = float((high - low).max()) * 2.0 + 1e-3
+    corner = (low + high) / 2.0 - side / 2.0
+    return [float(corner[0]), float(corner[1]), float(corner[2]), side / 65535.0]
+
+
+@torch.no_grad()
+def pack_frame(splats, min_alpha: float = 0.02, box: list | None = None) -> tuple[bytes, int, bytes | None]:
     """Encode the Gaussians in Spark's PackedSplats layout: 16 bytes each, ready to upload.
 
     Per Gaussian, little-endian: rgba (4 x u8), centre (3 x float16), rotation axis as
     octahedral u, v (2 x u8), log-scales (3 x u8), rotation angle (u8). This mirrors
     `setPackedSplat` in spark.module.js with its default encoding.
+
+    With a `box` (frame_box) the centre is three whole numbers of 16 bits in that box
+    instead, and a Gaussian outside it is switched off. The centres as float16 are then
+    returned as well ([N, 6] bytes), for a viewer that reads no box.
     """
     # Every Gaussian is sent, in training order, so that consecutive frames line up
     # index for index and can be sent as differences.
@@ -419,6 +456,16 @@ def pack_frame(splats, min_alpha: float = 0.02) -> tuple[bytes, int]:
     rgb = (splats["sh0"][:, 0, :] * SH_C0 + 0.5).clamp(0, 1)
     rgba = (torch.cat([rgb, opacity[:, None]], dim=-1) * 255).round().to(torch.uint8)
     centre = splats["means"].clamp(-6e4, 6e4).half().contiguous().view(torch.uint8)
+    plain = None
+    if box is not None:
+        plain = centre.reshape(-1, 6).cpu().numpy().tobytes()
+        corner = torch.tensor(box[:3], device=splats["means"].device, dtype=torch.float32)
+        cells = ((splats["means"] - corner) / box[3]).round()
+        inside = ((cells >= 0) & (cells <= 65535)).all(dim=-1)
+        rgba = torch.where(inside[:, None], rgba, torch.zeros_like(rgba))
+        # 16 bits each, low byte first: through 32 bits, as there is no unsigned 16.
+        cells = cells.clamp(0, 65535).to(torch.int32)
+        centre = torch.stack([cells & 0xFF, cells >> 8], dim=-1).to(torch.uint8)
     centre = centre.reshape(-1, 6)
     # log-scale range [-12, 9] mapped to 1..255 (0 is reserved for a flat axis)
     scale = ((splats["scales"] + 12.0) * (254.0 / 21.0)).round() + 1
@@ -439,7 +486,7 @@ def pack_frame(splats, min_alpha: float = 0.02) -> tuple[bytes, int]:
     angle = (theta * (255.0 / math.pi)).round().clamp(0, 255).to(torch.uint8)
 
     packed = torch.cat([rgba, centre, uv, scale, angle[:, None]], dim=-1)  # [N, 16]
-    return packed.cpu().numpy().tobytes(), int(packed.shape[0])
+    return packed.cpu().numpy().tobytes(), int(packed.shape[0]), plain
 
 
 def message(header: dict, payload: bytes = b"") -> bytes:
@@ -492,11 +539,10 @@ class Recorder:
     def _work(self):
         base = np.zeros((0, 16), np.uint8)
         while (frame := self.queue.get()) is not None:
-            current = np.frombuffer(frame.data, np.uint8).reshape(-1, 16)
+            # Recorded as a plain run sends them: what replays them reads no box.
+            current = frame.rows(boxed=False)
             payload = delta_payload(current, base)
-            header = {"seq": frame.seq, "step": frame.step, "gaussians": frame.count,
-                      "psnr": frame.psnr, "loss": frame.loss, "elapsed": frame.elapsed,
-                      "reset": len(base) == 0, "bytes": len(payload)}
+            header = {**frame.header(boxed=False), "reset": len(base) == 0, "bytes": len(payload)}
             self.file.write(message(header, payload))
             base = current
             self.frames += 1
@@ -511,6 +557,26 @@ class Frame:
     psnr: float
     loss: float
     elapsed: float
+    centres: list | None = None  # the box positions are sent in (frame_box), if any
+    plain: bytes | None = None   # then: the positions as float16, for a viewer that reads no box
+
+    def rows(self, boxed: bool = True) -> np.ndarray:
+        """The Gaussians as [count, 16] bytes: with positions in the box if there is one
+        and the viewer reads it (`boxed`), else as float16."""
+        rows = np.frombuffer(self.data, np.uint8).reshape(-1, 16)
+        if boxed or self.plain is None:
+            return rows
+        rows = rows.copy()
+        rows[:, 4:10] = np.frombuffer(self.plain, np.uint8).reshape(-1, 6)
+        return rows
+
+    def header(self, boxed: bool = True) -> dict:
+        """What a viewer is told of this frame, besides its size."""
+        told = {"seq": self.seq, "step": self.step, "gaussians": self.count,
+                "psnr": self.psnr, "loss": self.loss, "elapsed": self.elapsed}
+        if boxed and self.centres is not None:
+            told["centres"] = self.centres
+        return told
 
 
 class Session:
@@ -523,6 +589,7 @@ class Session:
         self.more_dir = more_dir  # where photos that arrive during the run are put
         self.incoming: list = []  # those photos, read and waiting for the training thread
         self.total_steps = cfg.max_steps  # grows with the photos
+        self.box = None  # the box positions are sent in, for a run that takes more photos
         self.views = {"growing": False, "photos": 0, "added": 0, "held_out": 0,
                       "seeded": 0, "moved": 0, "full": False, "at_cap": False, "cap": cfg.cap}
         self.recorder: Recorder | None = None
@@ -530,6 +597,8 @@ class Session:
         self.loader = loader
         self.viewers = viewers  # how many viewers are connected right now
         self.run = run
+        self.born = time.time()
+        self.at_end = None  # called with this run each time it comes to its end
         self.state = "loading"  # loading -> training -> done | stopped | error
         self.error = ""
         self.step = 0
@@ -612,11 +681,15 @@ class Session:
 
     def _publish(self, step, splats, loss, psnr, live: bool):
         """Pack the current Gaussians; record them, and offer them to live viewers."""
-        data, count = pack_frame(splats)
+        # A run that takes more photos sends positions in a box, exact however far the
+        # scene goes; a plain run sends them as it always did.
+        if self.views["growing"]:
+            self.box = frame_box(splats["means"].detach(), self.box)
+        data, count, plain = pack_frame(splats, box=self.box)
         elapsed = time.time() - self.started
         with self.cond:
             seq = len(self.history) + 1
-            frame = Frame(seq, step, data, count, psnr, loss, elapsed)
+            frame = Frame(seq, step, data, count, psnr, loss, elapsed, self.box, plain)
             self.history.append({"step": step, "gaussians": count, "psnr": psnr,
                                  "loss": loss, "elapsed": elapsed})
             if live:
@@ -876,7 +949,19 @@ class Session:
             "view": scene.view, "to_world": scene.to_world, "floor": scene.floor,
             "anchored": scene.anchored,
         }
-        splats, optimizers = create_splats(scene, cfg)
+        # The positions' learning rate goes by the size of the scene, which gsplat takes
+        # from how far apart the scan's cameras are. A scene that grows is not the size
+        # of its scan: after a scan made standing in one place the rate came to a
+        # quarter of what a room walked round has, and everything added later moved
+        # that slowly. So it is not less than a room's: cameras 1.5 m from the middle.
+        reach = scene.scene_scale
+        if grow:
+            reach = max(reach, 1.1 * 1.5 * transform_scale(scene.transform))
+        splats, optimizers = create_splats(scene, cfg, reach)
+        # What that comes to in the room: the positions' first learning rate, in mm.
+        if scene.transform is not None:
+            self.scene_info["position_rate_mm"] = round(
+                1.6e-4 * reach / transform_scale(scene.transform) * 1000, 3)
         # After the last photo the run goes on for half a plain run's length, and not
         # less than 500 steps nor more than 3000: what was started last has to settle.
         schedule = Schedule(cfg.max_steps, cfg.steps_per_view,
@@ -933,6 +1018,8 @@ class Session:
                     self._close_recorder(keep=True)
                     with self.cond:
                         self.cond.notify_all()
+                    if self.at_end:
+                        self.at_end(self)
                 if not grow:
                     return
                 # Finished, unless more photos come: then the run is taken up again.
@@ -1059,6 +1146,7 @@ class App:
         self.session: Session | None = None
         self.runs = 0
         self.lock = threading.Lock()
+        self.kept = threading.Lock()  # one writer of summaries.jsonl at a time
         # Flow control for viewers: each one acknowledges the frames it has drawn.
         self.acks: dict = {}  # viewer id -> (run, seq) last acknowledged
         self.viewers = 0  # open streams
@@ -1095,11 +1183,47 @@ class App:
                        reverse=True)
         return [{"name": f.stem, "bytes": f.stat().st_size} for f in files]
 
+    def keep(self, session: Session | None):
+        """What a run has come to is kept, a line in `summaries.jsonl` beside the
+        recordings: each time it comes to its end (a run that takes more photos does so
+        again after them), and when it is stopped or forgotten. A reset on the headset
+        used to leave nothing to tell afterwards what the run had done."""
+        if session is None or session.step == 0:
+            return
+        try:
+            told = session.status()
+            history = told.pop("history")
+            told["history"] = history[:: max(1, len(history) // 60)]
+            told["key"] = f"{session.born:.0f}-{session.run}"
+            told["ended"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            self.runs_dir.mkdir(parents=True, exist_ok=True)
+            with self.kept, open(self.runs_dir / "summaries.jsonl", "a", encoding="utf-8") as file:
+                file.write(json.dumps(told) + "\n")
+        except Exception as error:  # a summary is never worth a run
+            print(f"[runs] a summary could not be kept: {error}", flush=True)
+
+    def summaries(self, most: int = 10) -> list:
+        """The last runs, newest first, each as it was last kept (see keep)."""
+        try:
+            lines = (self.runs_dir / "summaries.jsonl").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        found = {}
+        for line in lines[-20 * most:]:
+            try:
+                told = json.loads(line)
+            except ValueError:
+                continue
+            found.pop(told.get("key"), None)  # the later line of a run takes its place, last
+            found[told.get("key")] = told
+        return list(found.values())[::-1][:most]
+
     def start(self, options: dict) -> Session:
         with self.lock:
             if self.session is not None:
                 self.session.stop()
                 self.session.thread.join(timeout=30)
+                self.keep(self.session)
             known = {k: v for k, v in options.items() if k in TrainConfig.__dataclass_fields__}
             cfg = TrainConfig(**known)
             scenes = self.scenes
@@ -1110,6 +1234,7 @@ class App:
             self.runs += 1
             self.session = Session(cfg, self._load, self.runs, lambda: self.viewers,
                                    self.runs_dir, Path(scenes[cfg.scene]) / "more")
+            self.session.at_end = self.keep
             self.session.thread.start()
             return self.session
 
@@ -1154,16 +1279,22 @@ def make_handler(app: App):
                 payload = session.status() if session else {"state": "idle"}
                 payload["scenes"] = list(app.scenes)
                 return self._json(payload)
+            if url.path == "/api/runs":  # what the last runs came to, kept when they ended
+                return self._json(app.summaries())
             if url.path == "/api/recordings":
                 return self._json(app.recordings())
             if url.path.startswith("/api/recording/"):
                 return self._recording(url.path.rsplit("/", 1)[1])
             if url.path == "/api/stream":
-                return self._stream(query.get("id", [""])[0] or str(id(self)))
+                return self._stream(query.get("id", [""])[0] or str(id(self)),
+                                    query.get("centres", [""])[0] == "box")
             return self._static(url.path)
 
-        def _stream(self, viewer):
+        def _stream(self, viewer, boxed=False):
             """Push frames for as long as the viewer stays connected.
+
+            `boxed` is a viewer that asked for positions in a box (`centres=box`), which
+            a scene that grows has (frame_box); one that did not gets float16 as ever.
 
             Each message is `LSPL`, a u32 header length, a JSON header, then `bytes` of
             payload. A header with no payload is a heartbeat.
@@ -1233,11 +1364,9 @@ def make_handler(app: App):
                         self._heartbeat(run)
                         continue
                     seq = frame.seq
-                    current = np.frombuffer(frame.data, np.uint8).reshape(-1, 16)
+                    current = frame.rows(boxed)
                     payload = delta_payload(current, base)
-                    header = {"run": run, "seq": seq, "step": frame.step,
-                              "gaussians": frame.count, "psnr": frame.psnr,
-                              "loss": frame.loss, "elapsed": frame.elapsed,
+                    header = {"run": run, **frame.header(boxed),
                               "reset": len(base) == 0, "bytes": len(payload)}
                     base = current
                     self.wfile.write(message(header, payload))
@@ -1303,12 +1432,15 @@ def make_handler(app: App):
                 if url.path == "/api/stop":
                     if app.session:
                         app.session.stop()
+                        app.session.thread.join(timeout=30)
+                        app.keep(app.session)
                     return self._json({"ok": True})
                 if url.path == "/api/reset":  # stop, and leave nothing for viewers to show
                     with app.lock:
                         if app.session:
                             app.session.stop()
                             app.session.thread.join(timeout=30)
+                            app.keep(app.session)
                         app.session = None
                     return self._json({"ok": True})
             except Exception as error:  # report bad requests to the caller

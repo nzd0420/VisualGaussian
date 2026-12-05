@@ -16,7 +16,9 @@ namespace Darkroom.EditorTools
     ///   DARKROOM_URL=https://... DARKROOM_TOKEN=... DARKROOM_OUT=/some/folder \
     ///   Unity -batchmode -projectPath app -executeMethod Darkroom.EditorTools.StreamCapture.Run
     ///
-    /// DARKROOM_SCENE and DARKROOM_STEPS pick the scene and the length of the run. The
+    /// DARKROOM_SCENE and DARKROOM_STEPS pick the scene and the length of the run, and
+    /// DARKROOM_GROW=1 makes it a run that takes more photos (of a scene that is a scan),
+    /// whose positions come in a box: the other way the app has of reading them. The
     /// camera stands at (0, 1.6, 0) in Unity's world, which is where scripts/synthetic_scan.py
     /// walks its circle, so the pictures can be compared with ray-traced ones.
     /// </summary>
@@ -55,6 +57,7 @@ namespace Darkroom.EditorTools
             stream = new LsplStream(url, Env("DARKROOM_TOKEN"));
             string scene = Env("DARKROOM_SCENE");
             string body = "{\"max_steps\": " + maxSteps + ", \"record\": false"
+                + (Env("DARKROOM_GROW") == "1" ? ", \"grow\": true" : "")
                 + (scene.Length > 0 ? ", \"scene\": \"" + scene + "\"" : "") + "}";
             start = stream.Request("/api/start", "POST", Encoding.UTF8.GetBytes(body));
             start.downloadHandler = new DownloadHandlerBuffer();

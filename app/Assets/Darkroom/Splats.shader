@@ -35,6 +35,7 @@ Shader "Darkroom/Splats"
             StructuredBuffer<uint> _Splats; // four words per Gaussian
             StructuredBuffer<uint> _Order;  // Gaussian indices, far to near
             float4x4 _SplatToWorld;         // may mirror: the covariance is carried through it
+            float4 _SplatFixed;             // w > 0: centres are a corner (xyz) + w x whole numbers
             float4x4 _SplatView;            // world to this eye, looking along -z
             float4x4 _SplatProjection;      // the eye's projection, as the GPU wants it
             float4 _SplatTarget;            // x, y: the size in pixels of what is drawn into
@@ -97,7 +98,9 @@ Shader "Darkroom/Splats"
 
                 float alpha = (w0 >> 24) / 255.0;
                 if (alpha < MinAlpha) return o;
-                float3 center = float3(f16tof32(w1 & 0xffff), f16tof32(w1 >> 16), f16tof32(w2 & 0xffff));
+                float3 center = _SplatFixed.w > 0.0
+                    ? _SplatFixed.xyz + _SplatFixed.w * float3(w1 & 0xffff, w1 >> 16, w2 & 0xffff)
+                    : float3(f16tof32(w1 & 0xffff), f16tof32(w1 >> 16), f16tof32(w2 & 0xffff));
                 uint3 packedScale = uint3(w3 & 0xff, (w3 >> 8) & 0xff, (w3 >> 16) & 0xff);
                 float3 scales = exp(LnScaleMin + (float3(packedScale) - 1.0) * LnScaleStep);
                 scales *= packedScale != 0; // 0 marks a flat axis

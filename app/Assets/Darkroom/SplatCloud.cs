@@ -25,6 +25,7 @@ namespace Darkroom
         static readonly int SplatsId = Shader.PropertyToID("_Splats");
         static readonly int OrderId = Shader.PropertyToID("_Order");
         static readonly int ToWorldId = Shader.PropertyToID("_SplatToWorld");
+        static readonly int FixedId = Shader.PropertyToID("_SplatFixed");
         static readonly int OpacityId = Shader.PropertyToID("_Opacity");
         static readonly int FirstId = Shader.PropertyToID("_First");
         static readonly int ViewId = Shader.PropertyToID("_SplatView");
@@ -44,6 +45,7 @@ namespace Darkroom
         bool sorting;
         long started;
         int capacity;
+        Vector4 centres; // how the frame held writes its centres: see SetFrame
 
         /// <summary>Gaussians held (some may be switched off, with zero opacity).</summary>
         public int Count { get; private set; }
@@ -104,11 +106,14 @@ namespace Darkroom
         /// <summary>
         /// Replace the Gaussians with a frame: `count` rows of 16 bytes at the start of
         /// `rows`. `restart` says the frame does not continue the previous one (a new run),
-        /// so the order already on the GPU means nothing for it.
+        /// so the order already on the GPU means nothing for it. `fixedPoint` says how the
+        /// centres are written: all zero, as three 16-bit floats; else as three unsigned
+        /// 16-bit whole numbers, the centre being its xyz + its w times them.
         /// </summary>
-        public void SetFrame(byte[] rows, int count, bool restart)
+        public void SetFrame(byte[] rows, int count, bool restart, Vector4 fixedPoint = default)
         {
             FinishSort(apply: !restart);
+            centres = fixedPoint;
             long began = System.Diagnostics.Stopwatch.GetTimestamp();
             if (count > capacity) Allocate(Mathf.NextPowerOfTwo(count));
             NativeArray<byte>.Copy(rows, packed.Reinterpret<byte>(4), count * BytesPerSplat);
@@ -158,7 +163,7 @@ namespace Darkroom
             Matrix4x4 across = ToWorld.transpose;
             sortHandle = new SortJob
             {
-                Packed = packed, Count = Count,
+                Packed = packed, Count = Count, Fixed = centres,
                 Eye = ToWorld.inverse.MultiplyPoint3x4(eye),
                 // forward . (ToWorld x) = (ToWorld^T forward) . x: depth stays in world units.
                 Forward = across.MultiplyVector(rotation * Vector3.forward),
@@ -193,6 +198,7 @@ namespace Darkroom
             block.SetBuffer(SplatsId, splatBuffer);
             block.SetBuffer(OrderId, orderBuffer);
             block.SetMatrix(ToWorldId, ToWorld);
+            block.SetVector(FixedId, centres);
             block.SetFloat(OpacityId, Opacity);
             block.SetInt(FirstId, Skipped);
         }
@@ -244,6 +250,7 @@ namespace Darkroom
         {
             [ReadOnly] public NativeArray<uint> Packed;
             public int Count;
+            public float4 Fixed; // a corner and a step if the centres are whole numbers
             public float3 Eye, Forward, Right, Up;
             public float4 Edges; // tangents: left, right, down, up
             public bool Cull;
@@ -263,8 +270,10 @@ namespace Darkroom
                     float depth = float.NaN;
                     if (w0 >> 24 != 0)
                     {
-                        var centre = new float3(math.f16tof32(w1 & 0xffff), math.f16tof32(w1 >> 16),
-                            math.f16tof32(w2 & 0xffff));
+                        float3 centre = Fixed.w > 0f
+                            ? Fixed.xyz + Fixed.w * new float3(w1 & 0xffff, w1 >> 16, w2 & 0xffff)
+                            : new float3(math.f16tof32(w1 & 0xffff), math.f16tof32(w1 >> 16),
+                                math.f16tof32(w2 & 0xffff));
                         float3 from = centre - Eye;
                         depth = math.dot(from, Forward);
                         // The range of depths that the keys are spread over is taken from

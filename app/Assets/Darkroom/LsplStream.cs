@@ -17,6 +17,15 @@ namespace Darkroom
         public int run, seq, step, gaussians, bytes;
         public float psnr, loss, elapsed;
         public bool reset;
+
+        /// <summary>How the centres are written: absent, as three 16-bit floats; else a
+        /// corner (x, y, z) and a step, the centre being corner + step x three unsigned
+        /// 16-bit whole numbers. A scene that goes on for tens of metres is then as exact
+        /// at its far end as where the scan started.</summary>
+        public float[] centres;
+
+        public Vector4 Fixed => centres != null && centres.Length == 4
+            ? new Vector4(centres[0], centres[1], centres[2], centres[3]) : Vector4.zero;
     }
 
     /// <summary>
@@ -101,7 +110,8 @@ namespace Darkroom
             if (request == null && Time.realtimeSinceStartup >= retryAt)
             {
                 pendingLength = 0;
-                request = Request($"/api/stream?id={viewer}");
+                // Positions in a box, where the server has one: see FrameHeader.centres.
+                request = Request($"/api/stream?id={viewer}&centres=box");
                 request.downloadHandler = new Sink(Receive);
                 request.SendWebRequest();
             }
@@ -118,7 +128,7 @@ namespace Darkroom
                 header = readyHeader;
                 if (readyVersion == takenVersion || header == null) return false;
                 takenVersion = readyVersion;
-                cloud.SetFrame(ready, header.gaussians, readyRestart);
+                cloud.SetFrame(ready, header.gaussians, readyRestart, header.Fixed);
                 readyRestart = false;
             }
             var ack = Request($"/api/ack?id={viewer}&run={header.run}&seq={header.seq}", "POST");
