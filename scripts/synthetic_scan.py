@@ -137,7 +137,18 @@ class Client:
                                          method="POST" if body is not None else "GET")
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")
-        return urllib.request.urlopen(request, timeout=timeout)
+        # Tried again when the link drops, as the app does with each photo: one dropped
+        # connection otherwise ended the walk, and the run was of half its photos.
+        for attempt in range(5):
+            try:
+                return urllib.request.urlopen(request, timeout=timeout)
+            except urllib.error.HTTPError:
+                raise  # the server answered: asking again changes nothing
+            except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+                if attempt == 4:
+                    raise
+                print(f"  the link dropped ({error}): trying again", flush=True)
+                time.sleep(1.0 + attempt)
 
     def json(self, path: str, body: bytes | None = None):
         return json.load(self.call(path, body))
