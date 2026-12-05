@@ -598,6 +598,11 @@ class Session:
         self.viewers = viewers  # how many viewers are connected right now
         self.run = run
         self.born = time.time()
+        # Where the time went, in seconds, besides the training steps themselves; and,
+        # for a run that takes more photos, how the photos held out look as it goes,
+        # those of the scan apart from those added: [step, photos, scan dB, added dB].
+        self.took = {"intake": 0.0, "measure": 0.0, "publish": 0.0, "checks": 0.0}
+        self.checks: list = []
         self.at_end = None  # called with this run each time it comes to its end
         self.state = "loading"  # loading -> training -> done | stopped | error
         self.error = ""
@@ -634,6 +639,8 @@ class Session:
             "scene": self.scene_info,
             "final": self.final,
             "recording": self.recording,
+            "took": {key: round(value, 1) for key, value in self.took.items()},
+            "checks": self.checks[-200:],
             "history": self.history[-400:],
         }
 
@@ -681,6 +688,7 @@ class Session:
 
     def _publish(self, step, splats, loss, psnr, live: bool):
         """Pack the current Gaussians; record them, and offer them to live viewers."""
+        began = time.time()
         # A run that takes more photos sends positions in a box, exact however far the
         # scene goes; a plain run sends them as it always did.
         if self.views["growing"]:
@@ -698,6 +706,22 @@ class Session:
                 self.cond.notify_all()
         if self.recorder:
             self.recorder.add(frame)
+        self.took["publish"] += time.time() - began
+
+    def _check(self, scene: Scene, splats, viewmats, step: int):
+        """How the photos held out look now, six of the scan's and six of those added
+        since: whether what was built first stays as good while more is added, and how
+        far behind it the new parts are."""
+        began = time.time()
+        first = [i for i in scene.val_idx if i in self.scan_val]
+        later = [i for i in scene.val_idx if i not in self.scan_val]
+        found = []
+        for views in (first, later):
+            views = views[:: max(1, len(views) // 6)][:6]
+            values = self._psnr_of(scene, splats, viewmats, views)
+            found.append(round(float(np.mean(values)), 2) if values else None)
+        self.checks.append([step, len(scene.images), *found])
+        self.took["checks"] += time.time() - began
 
     def _psnr(self, scene: Scene, splats, viewmats) -> float:
         """PSNR on two held-out views, while training: a quick figure to show, for two
@@ -864,7 +888,9 @@ class Session:
             start = seeds_now(share, len(splats["means"]) + seeded, cap)
             told = None
             if start > 0 and float(need.mean()) >= 0.02:
+                began = time.time()
                 told = self._measure(view, placed, twins, scene, scale, width, height)
+                self.took["measure"] += time.time() - began
                 measured += told is not None
             found = seed_points(need, drawn[:, :, 3], small, K, placed,
                                 0.3 * scale, 4.0 * scale, start, rng, told=told)
@@ -943,6 +969,7 @@ class Session:
         self.views["growing"] = grow
         self.views["photos"] = len(scene.images)
         self.scan_photos = len(scene.train_idx)  # what the scan itself is trained on
+        self.scan_val = set(scene.val_idx)
         self.scene_info = {
             "name": scene.name, "images": len(scene.images),
             "center": scene.center, "radius": scene.radius, "up": scene.up,
@@ -1008,8 +1035,10 @@ class Session:
                     self.state = "stopped"
                 return
             if grow and self.incoming:
+                began = time.time()
                 viewmats = self._take_in(scene, splats, optimizers, strategy, schedule,
                                          sampler, split, step, rng)
+                self.took["intake"] += time.time() - began
             if step >= schedule.total:
                 if self.state != "done":
                     self.final = self._final(scene, splats, viewmats)
@@ -1130,6 +1159,8 @@ class Session:
                 if final or done % 100 == 0:  # two extra renders, so not on every frame
                     psnr = self._psnr(scene, splats, viewmats)
                 self._publish(done, splats, self.loss, psnr, live)
+            if grow and (done % 500 == 0 or final):
+                self._check(scene, splats, viewmats, done)
 
 
 # ----------------------------------------------------------------------------- http

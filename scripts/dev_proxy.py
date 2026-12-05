@@ -532,6 +532,9 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                 elif url.path == "/scan/reset":
                     scans.status = {"state": "idle"}
                     scans.topup = None
+                elif url.path == "/scan/again":
+                    # Train a scan again from what was kept of it (Scans.again).
+                    scans.again(query["id"], json.loads(body or b"{}"))
                 elif url.path == "/scan/finish":
                     payload = json.loads(body)
                     scans.finish(query["id"], payload["poses"], payload.get("options", {}))

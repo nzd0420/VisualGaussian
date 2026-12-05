@@ -272,8 +272,11 @@ def depth_points(captures: list, frames: list, lenses: dict, times: dict, images
 
 
 def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: float,
-                    window_ms: float = 200.0, copy_images: bool = True) -> dict:
-    """Pair every received frame with its camera pose and write the COLMAP workspace."""
+                    window_ms: float = 200.0, copy_images: bool = True,
+                    until_ms: float | None = None) -> dict:
+    """Pair every received frame with its camera pose and write the COLMAP workspace.
+    With `until_ms`, only the frames taken before that moment: the scan as it was when
+    it was finished, without the photos added after."""
     history = PoseHistory(read_poses(scan_dir))
     records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
     if out.exists():
@@ -286,6 +289,8 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
             ids[side] = len(ids) + 1
             lenses[ids[side]] = Lens(calibration[side], record["width"], record["height"],
                                      sent_intrinsics(record))
+        if until_ms is not None and record["t"] - latency_ms >= until_ms:
+            continue
         head = history.at(record["t"] - latency_ms, window_ms)
         if head is None:
             dropped += 1
@@ -549,6 +554,72 @@ class Scans:
         (scan_dir / "poses.json").write_text(json.dumps(poses))
         (scan_dir / "options.json").write_text(json.dumps(options))
         threading.Thread(target=self._process, args=(scan_dir.name, options), daemon=True).start()
+
+    def again(self, scan_id: str, options: dict):
+        """Train a scan again from what was kept of it, the photos added while it
+        trained included: all of them from the start, as a scan of that many photos
+        would be (the scene `<id>-all`); or, with `"walk": true`, as it happened, the
+        scan first and each later photo at the moment it was taken (`<id>-walk`).
+
+        A walk can then be gone through again as often as wanted without anyone
+        walking it, and what it comes to set beside what the same photos give when
+        nothing is added along the way. `"train"` holds options for the training server
+        that are passed on as they are; `"speed"` plays a walk faster than it was."""
+        scan_dir = self._dir(scan_id)
+        if not (scan_dir / "frames.jsonl").exists() or not (scan_dir / "poses.json").exists():
+            raise ValueError(f"nothing is kept of a scan {scan_dir.name}")
+        if self.ssh_host:
+            raise ValueError("only where the training server reads this computer's files")
+        threading.Thread(target=self._again, args=(scan_dir.name, options), daemon=True).start()
+
+    def _again(self, scan_id: str, options: dict):
+        walk = bool(options.get("walk"))
+        name = f"{scan_id}-{'walk' if walk else 'all'}"
+        try:
+            self.topup = None
+            scan_dir, out = CAPTURES / scan_id, SCENES / name
+            latency = float(options.get("latency_ms", self.latency_ms))
+            self._set(name, "building")
+            # The scan was finished where the path it was sent with ends.
+            until = PoseHistory(json.loads((scan_dir / "poses.json").read_text())).last if walk else None
+            summary = build_workspace(scan_dir, out, self.calibration, latency, until_ms=until)
+            start = {"scene": name, "max_steps": int(options.get("steps", self.steps)), "record": False}
+            if "cap" in options:
+                start["cap"] = max(10_000, min(int(options["cap"]), 1_000_000))
+            if walk:
+                start["grow"] = True
+            start.update(options.get("train") or {})
+            connection = http.client.HTTPConnection(*self.upstream, timeout=60)
+            connection.request("POST", "/api/start", body=json.dumps(start))
+            reply = json.loads(connection.getresponse().read())
+            connection.close()
+            if not reply.get("ok"):
+                raise RuntimeError(reply.get("error", "the training server refused the scene"))
+            self._set(name, "training", frames=summary["frames"])
+            if not walk:
+                return
+            topup = TopUp(name, scan_dir, out, self.calibration, latency, self.upstream)
+            self.topup = topup
+            records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
+            later = sorted((r for r in records if r["t"] - latency >= until), key=lambda r: (r["t"], r["side"]))
+            speed = max(float(options.get("speed", 1.0)), 0.01)
+            began, told = time.time(), time.time()
+            for record in later:
+                due = began + (record["t"] - until) / 1000.0 / speed
+                while time.time() < due and self.topup is topup:
+                    time.sleep(min(0.2, max(due - time.time(), 0.0)))
+                    if time.time() - told >= 1.0:  # as the headset sends its path: every second
+                        told = time.time()
+                        topup.path([])
+                if self.topup is not topup or not topup.open:
+                    break
+                topup.photo(record)
+            if self.topup is topup:
+                topup.path([])
+            print(f"[scan {name}] walked again: {topup.report()}", flush=True)
+        except Exception as error:
+            traceback.print_exc()
+            self._set(name, "error", message=str(error)[:300])
 
     def _set(self, scan_id, state, **extra):
         self.status = {"id": scan_id, "state": state, **extra}
