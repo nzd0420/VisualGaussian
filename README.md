@@ -518,6 +518,25 @@ each pose is noted with the moment it is for, which the headset tells
 (`OpenXRInputProvider_GetPredictedDisplayTime`), and the offset the app names is 0 until
 it is measured again on a scan made that way.
 
+What is left of that, and what a headset drifts by over a walk, the trainer takes up
+itself. For a headset's scan each moment has a small turn and a small move of its
+camera, which its two photos share, and each photo a gain and an offset for each colour:
+all learnt from the same loss as the scene (`Fits` in `server/live_server.py`; the
+options `pose_rate` and `light_rate`, where 0 turns either off). The scene is drawn as
+the average photo shows it. A photo held out has had no such correction, so the figure
+at the end is given twice: as before, from where the headset said the photo was taken,
+and `final.fitted`, for up to 24 of the held-out photos, each first lined up with the
+finished scene and matched to it in brightness in the same way, the scene itself left
+as it is. On the same walk, all 387 photos given at once and trained for 7000 steps, the
+second figure is 22.87 dB with neither learnt, 23.02 with the cameras, 23.06 with the
+brightness and 23.45 with both. The cameras were moved by 0.26° and 5 mm at the median,
+1.0° and 16 mm at the most. A step three times as large moved them twice as far and did
+no better (23.35). Replayed at its own pace with both learnt (29,520 steps, 581,555
+Gaussians) the walk comes to 26.63 dB measured the second way, and 23.11 for the same
+photos as given; the Gaussian in the middle is 27 mm across, where it was about 40. That
+replay has not been run with neither learnt and measured the second way, so how much of
+the 26.63 is the learning's is not known.
+
 **How PSNR is measured changed with this.** Every eighth moment of a scan is held out,
 and the two photos the two cameras take at one moment are now held out together. Before,
 a held-out photo had its twin from the other camera, 6 cm away, in the training set, and
