@@ -273,10 +273,11 @@ def depth_points(captures: list, frames: list, lenses: dict, times: dict, images
 
 def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: float,
                     window_ms: float = 200.0, copy_images: bool = True,
-                    until_ms: float | None = None) -> dict:
+                    until_ms: float | None = None, later: tuple | None = None) -> dict:
     """Pair every received frame with its camera pose and write the COLMAP workspace.
     With `until_ms`, only the frames taken before that moment: the scan as it was when
-    it was finished, without the photos added after."""
+    it was finished, without the photos added after. `later` is (a moment, a latency):
+    frames taken from that moment on are paired by that latency instead."""
     history = PoseHistory(read_poses(scan_dir))
     records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
     if out.exists():
@@ -291,7 +292,8 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
                                      sent_intrinsics(record))
         if until_ms is not None and record["t"] - latency_ms >= until_ms:
             continue
-        head = history.at(record["t"] - latency_ms, window_ms)
+        own = later[1] if later is not None and record["t"] - latency_ms >= later[0] else latency_ms
+        head = history.at(record["t"] - own, window_ms)
         if head is None:
             dropped += 1
             continue
@@ -564,7 +566,9 @@ class Scans:
         A walk can then be gone through again as often as wanted without anyone
         walking it, and what it comes to set beside what the same photos give when
         nothing is added along the way. `"train"` holds options for the training server
-        that are passed on as they are; `"speed"` plays a walk faster than it was."""
+        that are passed on as they are; `"speed"` plays a walk faster than it was;
+        `"later_latency_ms"` pairs the photos added with the head's path by another
+        latency than the scan's own."""
         scan_dir = self._dir(scan_id)
         if not (scan_dir / "frames.jsonl").exists() or not (scan_dir / "poses.json").exists():
             raise ValueError(f"nothing is kept of a scan {scan_dir.name}")
@@ -581,8 +585,11 @@ class Scans:
             latency = float(options.get("latency_ms", self.latency_ms))
             self._set(name, "building")
             # The scan was finished where the path it was sent with ends.
-            until = PoseHistory(json.loads((scan_dir / "poses.json").read_text())).last if walk else None
-            summary = build_workspace(scan_dir, out, self.calibration, latency, until_ms=until)
+            finished = PoseHistory(json.loads((scan_dir / "poses.json").read_text())).last
+            until = finished if walk else None
+            later_latency = float(options.get("later_latency_ms", latency))
+            summary = build_workspace(scan_dir, out, self.calibration, latency, until_ms=until,
+                                      later=(finished, later_latency))
             start = {"scene": name, "max_steps": int(options.get("steps", self.steps)), "record": False}
             if "cap" in options:
                 start["cap"] = max(10_000, min(int(options["cap"]), 1_000_000))
@@ -598,7 +605,7 @@ class Scans:
             self._set(name, "training", frames=summary["frames"])
             if not walk:
                 return
-            topup = TopUp(name, scan_dir, out, self.calibration, latency, self.upstream)
+            topup = TopUp(name, scan_dir, out, self.calibration, later_latency, self.upstream)
             self.topup = topup
             records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
             later = sorted((r for r in records if r["t"] - latency >= until), key=lambda r: (r["t"], r["side"]))
