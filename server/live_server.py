@@ -281,6 +281,12 @@ class TrainConfig:
     # No Gaussians are added while more than this share of them is nearly transparent
     # (unused): new places then get theirs from the faintest elsewhere.
     spare: float = 0.6
+    # What a run learns about its photos besides the scene (Fits). `pose_rate`: where
+    # each moment's photos were really taken from, a step this large at first, in
+    # radians and in metres alike (0: the cameras stay as given). `light_rate`: how
+    # bright each photo is beside the rest, in the same way (0: all taken as equal).
+    pose_rate: float = 5e-4
+    light_rate: float = 1e-2
 
 
 def _knn_mean_dist(points: torch.Tensor) -> torch.Tensor:
@@ -436,6 +442,124 @@ def shake(splats, scaler, most: float = 0.0):
         far = moved.norm(dim=-1).clamp_min(1e-12)
         moved = moved * (most * longest / far).clamp(max=1.0).unsqueeze(-1)
     splats["means"].add_(moved)
+
+
+class Rows:
+    """A row of numbers for each of a list of things that gets longer, all zero to begin
+    with. A row is stepped (as Adam steps) only when it has a gradient, and by less the
+    more often it has been: half as far every thirty steps, down to a tenth."""
+
+    def __init__(self, width: int):
+        self.value = torch.zeros((0, width), device=DEVICE)
+        self.mean = torch.zeros((0, width), device=DEVICE)
+        self.square = torch.zeros((0, width), device=DEVICE)
+        self.steps = []
+
+    def grow(self, count: int):
+        more = self.value.new_zeros((count - len(self.value), self.value.shape[1]))
+        self.value = torch.cat([self.value, more])
+        self.mean = torch.cat([self.mean, more])
+        self.square = torch.cat([self.square, more])
+        self.steps += [0] * len(more)
+
+    @torch.no_grad()
+    def step(self, row: int, grad: torch.Tensor, rate: float):
+        self.steps[row] += 1
+        n = self.steps[row]
+        self.mean[row] = 0.9 * self.mean[row] + 0.1 * grad
+        self.square[row] = 0.999 * self.square[row] + 0.001 * grad * grad
+        mean = self.mean[row] / (1.0 - 0.9 ** n)
+        square = self.square[row] / (1.0 - 0.999 ** n)
+        self.value[row] -= rate * max(0.1, 0.5 ** (n / 30.0)) * mean / (square.sqrt() + 1e-15)
+
+
+def turned(camtoworld: torch.Tensor, pose: torch.Tensor, scale: float) -> torch.Tensor:
+    """The view matrix of a camera turned by pose[:3] (an axis times an angle, in the
+    scene's axes, about the camera's own centre) and moved by pose[3:] metres."""
+    x, y, z = pose[0], pose[1], pose[2]
+    zero = torch.zeros_like(x)
+    turn = torch.linalg.matrix_exp(torch.stack([
+        torch.stack([zero, -z, y]), torch.stack([z, zero, -x]), torch.stack([-y, x, zero])]))
+    R = turn @ camtoworld[:3, :3]
+    C = camtoworld[:3, 3] + pose[3:] * scale
+    top = torch.cat([R.T, -(R.T @ C)[:, None]], dim=1)
+    return torch.cat([top, camtoworld.new_tensor([[0.0, 0.0, 0.0, 1.0]])])
+
+
+def lit(render: torch.Tensor, light: torch.Tensor) -> torch.Tensor:
+    """A picture as a camera that exposed differently would have taken it: each colour
+    times exp(light[:3]), plus light[3:]."""
+    return render * torch.exp(light[:3]) + light[3:]
+
+
+class Fits:
+    """What a run learns about its photos besides the scene.
+
+    Where they were taken from. A headset's poses are off by a little: it predicts
+    where the head will be, and drifts over a walk. Photos a degree out cannot all be
+    matched by one scene, which is then blurred. Each moment has a small turn and a
+    small move of its own, which its photos share (the two cameras are fixed to one
+    head), learnt from the same loss as the scene.
+
+    And how bright each is. A camera that sets its own exposure does not show a wall
+    equally bright in two photos. Each photo has a gain and an offset for each colour.
+    The scene is drawn as the average photo shows it: the mean over the photos is taken
+    off, so that the scene cannot turn dark with every photo's gain turned up.
+    """
+
+    def __init__(self, cfg: TrainConfig, scale: float):
+        self.pose_rate, self.light_rate, self.scale = cfg.pose_rate, cfg.light_rate, scale
+        self.moments: dict = {}
+        self.moment: list = []  # for each photo, the row of its moment
+        self.pose = Rows(6)
+        self.light = Rows(6)
+        self.trained: list = []  # the photos trained on, whose lights are averaged
+        self.asked = self.bright = None  # the numbers the step in hand was drawn with
+
+    def add(self, names: list, train: list):
+        """`names` is every photo so far, in order; `train` those trained on."""
+        for name in names[len(self.moment):]:
+            self.moment.append(self.moments.setdefault(moment_of(name), len(self.moments)))
+        self.pose.grow(len(self.moments))
+        self.light.grow(len(names))
+        self.trained = list(train)
+
+    def view(self, i: int, camtoworld: torch.Tensor, viewmat: torch.Tensor, step: int) -> torch.Tensor:
+        """Photo i's view matrix for a training step. Not learnt in the first 500 steps:
+        there is nothing sharp yet to line a photo up with."""
+        self.asked = None
+        if self.pose_rate <= 0 or step < 500:
+            return viewmat
+        self.asked = self.pose.value[self.moment[i]].clone().requires_grad_(True)
+        return turned(camtoworld, self.asked, self.scale)
+
+    def shown(self, i: int, render: torch.Tensor) -> torch.Tensor:
+        """The scene as drawn for photo i, as bright as that photo is."""
+        self.bright = None
+        if self.light_rate <= 0:
+            return render
+        self.bright = self.light.value[i].clone().requires_grad_(True)
+        return lit(render, self.bright - self.light.value[self.trained].mean(dim=0))
+
+    def step(self, i: int):
+        """After the loss has gone backward: photo i's own numbers take their step."""
+        if self.asked is not None and self.asked.grad is not None:
+            self.pose.step(self.moment[i], self.asked.grad, self.pose_rate)
+        if self.bright is not None and self.bright.grad is not None:
+            self.light.step(i, self.bright.grad, self.light_rate)
+
+    def summary(self) -> dict:
+        """How far the cameras were moved and how unequal the photos are, to report."""
+        found = {}
+        if self.pose_rate > 0 and len(self.pose.value):
+            turn = torch.rad2deg(self.pose.value[:, :3].norm(dim=1))
+            move = self.pose.value[:, 3:].norm(dim=1) * 1000.0
+            found["turned_deg"] = [round(float(turn.median()), 3), round(float(turn.max()), 3)]
+            found["moved_mm"] = [round(float(move.median()), 1), round(float(move.max()), 1)]
+        if self.light_rate > 0 and self.trained:
+            gain = self.light.value[self.trained][:, :3].mean(dim=1)
+            found["gain_spread"] = round(float(gain.std()), 4)
+        return found
 
 
 @torch.no_grad()
@@ -638,6 +762,7 @@ class Session:
         # middle one and of the largest in a hundred (its longest axis, in mm), the
         # training loss].
         self.shape: list = []
+        self.fits: dict = {}  # how far the cameras have been moved, and how unequal the photos
         self.at_end = None  # called with this run each time it comes to its end
         self.state = "loading"  # loading -> training -> done | stopped | error
         self.error = ""
@@ -677,6 +802,7 @@ class Session:
             "took": {key: round(value, 1) for key, value in self.took.items()},
             "checks": self.checks[-200:],
             "shape": self.shape[-200:],
+            "fits": self.fits,
             "history": self.history[-400:],
         }
 
@@ -774,6 +900,60 @@ class Session:
                 "views": len(scene.val_idx), "trained_on": len(scene.train_idx),
                 "held_out": {scene.names[i]: round(value, 2)
                              for i, value in zip(scene.val_idx, values)}}
+
+    def _fitted(self, scene: Scene, splats, viewmats) -> dict | None:
+        """Held-out photos again, each first lined up with the scene and matched to it
+        in brightness, as the photos trained on are while the run goes (Fits). A photo
+        held out has had no such chance: measured from where the headset said it was
+        taken, a scene made sharper by moving its cameras looks worse than it is. The
+        scene is not changed by this. Over 24 of them at most, with the figure for the
+        same photos as they were. None if the run is stopped or taken up again."""
+        views = scene.val_idx[:: max(1, -(-len(scene.val_idx) // 24))]
+        scale = transform_scale(scene.transform)
+        still = {name: value.detach() for name, value in splats.items()}
+        colors = torch.cat([still["sh0"], still["shN"]], 1)
+        before = self._psnr_of(scene, splats, viewmats, views)
+        after = []
+        for i in views:
+            pixels = scene.images[i].to(DEVICE)[None].float() / 255.0
+            height, width = pixels.shape[1:3]
+            pose = torch.zeros(6, device=DEVICE, requires_grad=True)
+            light = torch.zeros(6, device=DEVICE, requires_grad=True)
+            optimizer = torch.optim.Adam([{"params": [pose], "lr": 1.5e-3},
+                                          {"params": [light], "lr": 2e-2}])
+
+            def drawn():
+                render, _, _ = rasterization(
+                    means=still["means"], quats=still["quats"],
+                    scales=torch.exp(still["scales"]),
+                    opacities=torch.sigmoid(still["opacities"]), colors=colors,
+                    viewmats=turned(scene.camtoworlds[i], pose, scale)[None],
+                    Ks=scene.Ks[i][None], width=width, height=height,
+                    sh_degree=self.cfg.sh_degree,
+                )
+                return lit(render, light)
+
+            for _ in range(40):
+                if self.stop_flag or self.incoming:
+                    return None
+                shown = drawn()
+                ssim = 1.0 - fused_ssim(
+                    shown.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2), padding="valid"
+                )
+                loss = F.l1_loss(shown, pixels) * (1.0 - self.cfg.ssim_lambda) + ssim * self.cfg.ssim_lambda
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                optimizer.step()
+                for group in optimizer.param_groups:
+                    group["lr"] *= 0.92
+            with torch.no_grad():
+                mse = F.mse_loss(drawn().clamp(0, 1), pixels)
+            after.append(-10.0 * math.log10(max(mse.item(), 1e-10)))
+        if not views:
+            return None
+        return {"psnr": round(float(np.mean(after)), 2), "as_given": round(float(np.mean(before)), 2),
+                "views": len(views),
+                "held_out": {scene.names[i]: round(value, 2) for i, value in zip(views, after)}}
 
     @torch.no_grad()
     def _psnr_of(self, scene: Scene, splats, viewmats, views: list) -> list:
@@ -986,6 +1166,8 @@ class Session:
         self.views["cap"] = strategy.cap_max
         self.scene_info["images"] = len(scene.images)
         self.count = len(splats["means"])
+        if self.fitting:
+            self.fitting.add(scene.names, scene.train_idx)
         print(f"[run {self.run}] step {step}: {len(arrived)} more photos ({len(fresh)} to train on), "
               f"{seeded} Gaussians to start from ({moved} of them moved from elsewhere, "
               f"distances measured for {measured} photos), "
@@ -1052,6 +1234,13 @@ class Session:
                               visits=max(cfg.steps_per_view // 2, 1))
         split = MomentSplit(scene.names)
         rng = np.random.default_rng(0)
+        # A headset's scan is in metres and its cameras are where the headset said:
+        # those and the photos' brightness are learnt with the scene (Fits).
+        self.fitting = fits = None
+        if scene.to_world is not None and scene.transform is not None:
+            self.fitting = fits = Fits(cfg, transform_scale(scene.transform))
+            fits.add(scene.names, scene.train_idx)
+        fit_due = False  # the held-out photos are still to be fitted, the run being done
 
         self.started = time.time()
         self.state = "training"
@@ -1086,6 +1275,15 @@ class Session:
                         self.cond.notify_all()
                     if self.at_end:
                         self.at_end(self)
+                    fit_due = fits is not None
+                    continue
+                if fit_due:
+                    fit_due = False
+                    fitted = self._fitted(scene, splats, viewmats)
+                    if fitted and self.final is not None:
+                        self.final = {**self.final, "fitted": fitted}
+                        if self.at_end:
+                            self.at_end(self)
                 if not grow:
                     return
                 # Finished, unless more photos come: then the run is taken up again.
@@ -1112,12 +1310,13 @@ class Session:
             for group in optimizers["means"].param_groups:
                 group["lr"] = means_lr * most_rate
 
+            view = fits.view(i, scene.camtoworlds[i], viewmats[i], step) if fits else viewmats[i]
             renders, alphas, info = rasterization(
                 means=splats["means"], quats=splats["quats"],
                 scales=torch.exp(splats["scales"]),
                 opacities=torch.sigmoid(splats["opacities"]),
                 colors=torch.cat([splats["sh0"], splats["shN"]], 1),
-                viewmats=viewmats[i][None], Ks=scene.Ks[i][None],
+                viewmats=view[None], Ks=scene.Ks[i][None],
                 width=width, height=height, sh_degree=sh_degree,
                 packed=False, absgrad=False,
             )
@@ -1125,9 +1324,10 @@ class Session:
                 params=splats, optimizers=optimizers, state=strategy_state,
                 step=step, info=info,
             )
-            l1 = F.l1_loss(renders, pixels)
+            shown = fits.shown(i, renders) if fits else renders
+            l1 = F.l1_loss(shown, pixels)
             ssim = 1.0 - fused_ssim(
-                renders.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2), padding="valid"
+                shown.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2), padding="valid"
             )
             loss = l1 * (1.0 - cfg.ssim_lambda) + ssim * cfg.ssim_lambda
             if mcmc:
@@ -1137,6 +1337,8 @@ class Session:
             for optimizer in optimizers.values():
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
+            if fits:
+                fits.step(i)
             if grow:
                 with torch.no_grad():
                     # The step was taken at the rate of the Gaussian with the most:
@@ -1212,6 +1414,8 @@ class Session:
                 self._publish(done, splats, self.loss, psnr, live)
             if grow and (done % 500 == 0 or final):
                 self._check(scene, splats, viewmats, done)
+            if fits and (done % 250 == 0 or final):
+                self.fits = fits.summary()
             if done % 250 == 0 or final:
                 with torch.no_grad():
                     opacity = torch.sigmoid(splats["opacities"])
