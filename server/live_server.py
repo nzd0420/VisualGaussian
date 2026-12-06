@@ -281,6 +281,10 @@ class TrainConfig:
     # No Gaussians are added while more than this share of them is nearly transparent
     # (unused): new places then get theirs from the faintest elsewhere.
     spare: float = 0.6
+    # And of those that have faded out, no more are put beside the ones in use at one
+    # time than this share of the ones in use (0: all of them, as gsplat does). Each
+    # one put there halves the one it is put beside.
+    relocate_most: float = 0.05
     # What a run learns about its photos besides the scene (Fits). `pose_rate`: where
     # each moment's photos were really taken from, a step this large at first, in
     # radians and in metres alike (0: the cameras stay as given). `light_rate`: how
@@ -423,6 +427,48 @@ def unused(splats) -> float:
     """
     opacity = torch.sigmoid(splats["opacities"])
     return float((opacity < 0.02).float().mean())
+
+
+@torch.no_grad()
+def tidy(strategy, state, splats, optimizers, step: int, info, cfg: TrainConfig):
+    """The MCMC strategy's turn after a step: every so often it puts the Gaussians that
+    have faded out (opacity 0.005 or less) beside ones that have not, and adds more.
+    Two things are kept from it here.
+
+    It adds none while most of those there are go unused (`spare`).
+
+    And it moves only so many at a time (`relocate_most`). One put beside another
+    shares that one's opacity with it, so the scene looks the same, and from then on
+    there are two faint Gaussians where there was a solid one. With more Gaussians
+    than the scene uses, a great many fade out between one turn and the next, the
+    solid ones are halved again every turn, and nothing is left but haze: the more
+    fade, the more are moved, the more fade. A walk through several rooms gets there
+    sooner, each Gaussian being in few of the photos and so slow to grow solid again.
+    The rest of the faded stay where they are, doing nothing, until a new photo takes
+    them (see _take_in) or their turn comes. For the call they are made to look just
+    alive, and put back after it.
+    """
+    room = strategy.cap_max
+    stay = None
+    due = (strategy.refine_start_iter < step < strategy.refine_stop_iter
+           and step % strategy.refine_every == 0)
+    if due:
+        if unused(splats) > cfg.spare:
+            strategy.cap_max = min(room, len(splats["means"]))
+        if cfg.relocate_most > 0:
+            opacity = torch.sigmoid(splats["opacities"].data)
+            faded = (opacity <= strategy.min_opacity).nonzero().flatten()
+            most = int(cfg.relocate_most * int((opacity >= 0.02).sum()))
+            if len(faded) > most:
+                stay = faded[torch.randperm(len(faded), device=faded.device)[most:]]
+                kept = splats["opacities"].data[stay].clone()
+                splats["opacities"].data[stay] = math.log(strategy.min_opacity * 1.05
+                                                          / (1.0 - strategy.min_opacity * 1.05))
+    strategy.step_post_backward(params=splats, optimizers=optimizers, state=state,
+                                step=step, info=info, lr=0.0)
+    strategy.cap_max = room
+    if stay is not None:
+        splats["opacities"].data[stay] = kept
 
 
 @torch.no_grad()
@@ -760,7 +806,7 @@ class Session:
         # What the Gaussians are like as the run goes, every 250 steps: [step, how many,
         # the share nearly transparent (under 0.02), their mean opacity, the size of the
         # middle one and of the largest in a hundred (its longest axis, in mm), the
-        # training loss].
+        # training loss, the share faded out (0.005 or less)].
         self.shape: list = []
         self.fits: dict = {}  # how far the cameras have been moved, and how unequal the photos
         self.at_end = None  # called with this run each time it comes to its end
@@ -1139,15 +1185,19 @@ class Session:
                 "sh0": ((colours - 0.5) / SH_C0)[:, None, :],
                 "shN": torch.zeros((count, splats["shN"].shape[1], 3)),
             }
-            # As many as there is room for are added. With the scene at its most, the
-            # rest take the places of the faintest Gaussians anywhere, a few in a
+            # As many more as there is room for are added. With the scene at its most,
+            # the rest take the places of the faintest Gaussians anywhere, a few in a
             # hundred of the scene at a time, so that a walk can go on as long as it
             # likes and the newest place is never the one left empty.
+            # Those that have faded out are doing nothing where they are, and are used
+            # first, wherever they are.
             order = torch.randperm(count)
-            added = max(0, min(count, most - len(splats["means"])))
+            idle = int((torch.sigmoid(splats["opacities"]) < 0.01).sum())
+            moved = min(count, idle)
+            added = max(0, min(count - moved, most - len(splats["means"])))
             if unused(splats) > cfg.spare:
-                added = 0  # more than the scene uses already: the faintest are moved
-            moved = min(count - added, len(splats["means"]) * 3 // 100)
+                added = 0  # more than the scene uses already
+            moved += min(count - moved - added, max(0, len(splats["means"]) * 3 // 100 - moved))
             # They start at 30% of the rate a run starts with, whatever the rest is at.
             lead = math.log(schedule.hold) - step * self.slope
             if added:
@@ -1349,14 +1399,7 @@ class Session:
                     # The strategy moves and adds Gaussians (adds none while most of
                     # those there are go unused); the noise is added here, each
                     # Gaussian's by its own rate at the next step.
-                    room = strategy.cap_max
-                    if step % strategy.refine_every == 0 and unused(splats) > cfg.spare:
-                        strategy.cap_max = min(room, len(splats["means"]))
-                    strategy.step_post_backward(
-                        params=splats, optimizers=optimizers, state=strategy_state,
-                        step=step, info=info, lr=0.0,
-                    )
-                    strategy.cap_max = room
+                    tidy(strategy, strategy_state, splats, optimizers, step, info, cfg)
                     means = splats["means"].detach()
                     if len(means) != len(held) or step % strategy.refine_every == 0:
                         self.lead = inherit_rates(self.lead, held, means)
@@ -1366,14 +1409,7 @@ class Session:
                 # The noise it would add to positions is added here instead (shake), by
                 # the rate the next step will use. No Gaussians are added while most of
                 # those there are go unused.
-                room = strategy.cap_max
-                if step % strategy.refine_every == 0 and unused(splats) > cfg.spare:
-                    strategy.cap_max = min(room, len(splats["means"]))
-                strategy.step_post_backward(
-                    params=splats, optimizers=optimizers, state=strategy_state,
-                    step=step, info=info, lr=0.0,
-                )
-                strategy.cap_max = room
+                tidy(strategy, strategy_state, splats, optimizers, step, info, cfg)
                 with torch.no_grad():
                     shake(splats, means_lr * strategy.noise_lr * cfg.noise
                           * schedule.factor(step + 1), cfg.noise_most)
@@ -1426,7 +1462,8 @@ class Session:
                     self.shape.append([done, len(opacity), round(float((opacity < 0.02).float().mean()), 3),
                                        round(float(opacity.mean()), 3),
                                        round(float(sizes[0]) * per_mm, 1), round(float(sizes[1]) * per_mm, 1),
-                                       round(float(self.loss), 4)])
+                                       round(float(self.loss), 4),
+                                       round(float((opacity <= 0.005).float().mean()), 3)])
 
 
 # ----------------------------------------------------------------------------- http
