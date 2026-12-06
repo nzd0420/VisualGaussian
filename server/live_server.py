@@ -603,6 +603,11 @@ class Session:
         # those of the scan apart from those added: [step, photos, scan dB, added dB].
         self.took = {"intake": 0.0, "measure": 0.0, "publish": 0.0, "checks": 0.0}
         self.checks: list = []
+        # What the Gaussians are like as the run goes, every 250 steps: [step, how many,
+        # the share nearly transparent (under 0.02), their mean opacity, the size of the
+        # middle one and of the largest in a hundred (its longest axis, in mm), the
+        # training loss].
+        self.shape: list = []
         self.at_end = None  # called with this run each time it comes to its end
         self.state = "loading"  # loading -> training -> done | stopped | error
         self.error = ""
@@ -641,6 +646,7 @@ class Session:
             "recording": self.recording,
             "took": {key: round(value, 1) for key, value in self.took.items()},
             "checks": self.checks[-200:],
+            "shape": self.shape[-200:],
             "history": self.history[-400:],
         }
 
@@ -1161,6 +1167,17 @@ class Session:
                 self._publish(done, splats, self.loss, psnr, live)
             if grow and (done % 500 == 0 or final):
                 self._check(scene, splats, viewmats, done)
+            if done % 250 == 0 or final:
+                with torch.no_grad():
+                    opacity = torch.sigmoid(splats["opacities"])
+                    some = torch.randint(len(opacity), (min(len(opacity), 100_000),), device=opacity.device)
+                    longest = torch.exp(splats["scales"][some]).amax(dim=-1)
+                    sizes = torch.quantile(longest, torch.tensor([0.5, 0.99], device=longest.device))
+                    per_mm = 1000.0 / (transform_scale(scene.transform) if scene.transform is not None else 1.0)
+                    self.shape.append([done, len(opacity), round(float((opacity < 0.02).float().mean()), 3),
+                                       round(float(opacity.mean()), 3),
+                                       round(float(sizes[0]) * per_mm, 1), round(float(sizes[1]) * per_mm, 1),
+                                       round(float(self.loss), 4)])
 
 
 # ----------------------------------------------------------------------------- http

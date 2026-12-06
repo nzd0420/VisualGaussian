@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using Unity.Collections;
@@ -45,12 +46,19 @@ namespace Darkroom
         const int Tries = 8;            // for one photo, on a link that drops requests
         const float RetryAfterMs = 2000f; // after a failed send, before any other
         const float StaleMs = 2500f;    // no new picture for this long: start the cameras again
-        // A pose is noted when its frame is drawn, but it is the head predicted for when that
-        // frame reaches the eyes, a little later: so the head at the moment of a photo is
-        // found this much earlier in the notes. Measured with scripts/calibrate_scan.py on a
-        // 106-photo scan from a Quest 3: held-out PSNR after 5000 steps peaks near 26 ms and
-        // stays within 0.2 dB of that from 12 to 42 ms (15.4 dB at 0, 16.05 at 30, 15.1 at 60).
-        const float LatencyMs = 27f;
+        // A pose is noted when its frame is being drawn, but it is the head predicted for
+        // when that frame reaches the eyes, a little later. How much later is not one
+        // number: 27 ms measured on a scan (scripts/calibrate_scan.py, 106 photos), when
+        // nothing but the room is shown; some 40 ms more once a scene of several hundred
+        // thousand Gaussians is drawn and frames take longer. Photos added while the
+        // scene trained were therefore given the head of 40 ms later: 1 to 5 degrees out
+        // when the head was turning (scripts/pose_check.py on a real walk), which no
+        // training fits. So each pose is noted with the moment it is for (PoseMs), and a
+        // photo's pose is looked up at the photo's own time, this much earlier: nothing,
+        // until it is measured again with poses noted so.
+        const float LatencyMs = 0f;
+        // Without that moment from the headset: what it is on a scan.
+        const float AheadMs = 27f;
 
         // Photos added while the scene trains.
         const float MoreEveryMs = 450f;  // between photos: as often as in a scan at most
@@ -103,6 +111,9 @@ namespace Darkroom
         double photoAt, toggledAt = -10.0, statusAt;
         Quaternion lastRotation;
         double lastPoseMs;
+        string poseClock = "";
+        double bootAheadMs, bootAheadAt = -1e9, aheadSaidAt;
+        float aheadMost;
         int encoding;
         string imageClock = "";
 
@@ -151,6 +162,8 @@ namespace Darkroom
         /// <summary>Photos of this scan that have reached the server.</summary>
         public int Sent { get; private set; }
         public float Turning { get; private set; }
+        /// <summary>How far ahead of now the head pose of a frame is predicted, in ms.</summary>
+        public float Ahead { get; private set; }
         /// <summary>Where the server is with the scan: building, uploading, starting.</summary>
         public string ServerStep { get; private set; } = "";
         /// <summary>Photos of this scan that could not be sent, after every try.</summary>
@@ -489,11 +502,82 @@ namespace Darkroom
 
         // ---- the head's path
 
+        [DllImport("UnityOpenXR", EntryPoint = "OpenXRInputProvider_GetPredictedDisplayTime")]
+        [return: MarshalAs(UnmanagedType.U1)]
+        static extern bool PredictedDisplayTime(out long nanoseconds);
+
+        /// <summary>
+        /// The moment the head pose of this frame is for, on the clock of NowMs: when the
+        /// frame will reach the eyes, which is what the headset predicts the head for.
+        /// </summary>
+        double PoseMs(double now)
+        {
+            double ahead = AheadMs;
+            string clock = "assumed";
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (poseClock != "none")
+            {
+                try
+                {
+                    if (PredictedDisplayTime(out long nanoseconds) && nanoseconds > 0)
+                    {
+                        // The headset's time is on one of the two clocks that count from
+                        // boot; which, is seen from its being a moment from now.
+                        double shown = nanoseconds / 1e6;
+                        if (shown - now > -50.0 && shown - now < 300.0)
+                        {
+                            ahead = shown - now;
+                            clock = "awake since boot";
+                        }
+                        else
+                        {
+                            if (now - bootAheadAt > 5000.0)
+                            {
+                                using (var system = new AndroidJavaClass("android.os.SystemClock"))
+                                {
+                                    bootAheadMs = system.CallStatic<long>("elapsedRealtimeNanos") / 1e6 - NowMs;
+                                }
+                                bootAheadAt = now;
+                            }
+                            double since = shown - bootAheadMs - now;
+                            if (since > -50.0 && since < 300.0)
+                            {
+                                ahead = since;
+                                clock = "since boot";
+                            }
+                        }
+                    }
+                }
+                catch (Exception error) when (error is EntryPointNotFoundException || error is DllNotFoundException)
+                {
+                    clock = "none";
+                }
+            }
+#endif
+            if (clock != poseClock)
+            {
+                Debug.Log(clock == "assumed" || clock == "none"
+                    ? $"[darkroom] poses: the headset does not say when a frame is shown ({clock}): taken as {AheadMs:F0} ms ahead"
+                    : $"[darkroom] poses: noted for when their frame is shown, {ahead:F0} ms ahead now (clock: {clock})");
+                if (poseClock != "none") poseClock = clock;
+            }
+            Ahead = 0.95f * Ahead + 0.05f * (float)ahead;
+            aheadMost = Mathf.Max(aheadMost, (float)ahead);
+            if ((State == Phase.Scanning || Adding) && now - aheadSaidAt > 10000.0)
+            {
+                Debug.Log($"[darkroom] poses: {Ahead:F0} ms ahead on average, {aheadMost:F0} at most in the last 10 s");
+                aheadSaidAt = now;
+                aheadMost = 0f;
+            }
+            return now + ahead;
+        }
+
         void NotePose()
         {
             Transform head = Camera.main != null ? Camera.main.transform : null;
             if (head == null) return;
             double now = NowMs;
+            double shownAt = PoseMs(now);
             Quaternion turned = head.rotation;
             if (lastPoseMs > 0.0 && now > lastPoseMs)
             {
@@ -511,7 +595,13 @@ namespace Darkroom
             {
                 // A path that cannot be sent is not kept for ever.
                 if (State != Phase.Scanning && poses.Count > 20000) poses.RemoveRange(0, 10000);
-                poses.Add(new double[] { now, p.x, p.y, -p.z, -q.x, -q.y, q.z, q.w });
+                // Two frames can be for one moment when one is late: the first is kept.
+                // The last number is how far ahead that moment was, kept with the scan
+                // for looking into it afterwards; the server reads the first eight.
+                if (poses.Count == 0 || shownAt > poses[poses.Count - 1][0])
+                {
+                    poses.Add(new double[] { shownAt, p.x, p.y, -p.z, -q.x, -q.y, q.z, q.w, shownAt - now });
+                }
             }
         }
 
