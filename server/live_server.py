@@ -277,7 +277,10 @@ class TrainConfig:
     # moved further than `noise_most` times its own size (0: any distance).
     noise: float = 1.0
     noise_most: float = 0.0
-    refine_every: int = 50  # Gaussians are moved and added every this many steps
+    refine_every: int = 100  # Gaussians are moved and added every this many steps
+    # No Gaussians are added while more than this share of them is nearly transparent
+    # (unused): new places then get theirs from the faintest elsewhere.
+    spare: float = 0.6
 
 
 def _knn_mean_dist(points: torch.Tensor) -> torch.Tensor:
@@ -398,6 +401,22 @@ def inherit_rates(lead: torch.Tensor, before: torch.Tensor, means: torch.Tensor)
     found = keys[at] == wanted
     grown[targets[found]] = grown[sources[order[at[found]]]]
     return grown
+
+
+@torch.no_grad()
+def unused(splats) -> float:
+    """The share of the Gaussians that are nearly transparent (opacity under 0.02).
+
+    A scene has only so much to show, and Gaussians past what it uses add nothing: each
+    one added halves another, and on a real walk (387 photos of a flat) the sum of all
+    opacities stayed at ten thousand whether there were 60,000 Gaussians or 570,000.
+    Once most are nearly transparent they fall under the opacity at which the strategy
+    takes a Gaussian for dead and moves it, most of the scene is moved every time, and
+    nothing holds: the loss went from 0.10 to 0.20 and the photos held out from 22 dB
+    to 11. So Gaussians are only added while those there are are in use.
+    """
+    opacity = torch.sigmoid(splats["opacities"])
+    return float((opacity < 0.02).float().mean())
 
 
 @torch.no_grad()
@@ -946,6 +965,8 @@ class Session:
             # likes and the newest place is never the one left empty.
             order = torch.randperm(count)
             added = max(0, min(count, most - len(splats["means"])))
+            if unused(splats) > cfg.spare:
+                added = 0  # more than the scene uses already: the faintest are moved
             moved = min(count - added, len(splats["means"]) * 3 // 100)
             # They start at 30% of the rate a run starts with, whatever the rest is at.
             lead = math.log(schedule.hold) - step * self.slope
@@ -1012,7 +1033,6 @@ class Session:
                             tail=min(max(cfg.max_steps // 2, 500), 3000))
         mcmc = cfg.strategy == "mcmc"
         if mcmc:
-            # Grow every 50 steps so the cap is reached well before the end of a short run.
             strategy = MCMCStrategy(cap_max=cfg.cap, refine_every=max(int(cfg.refine_every), 10),
                                     refine_stop_iter=schedule.refine_stop)
             strategy.check_sanity(splats, optimizers)
@@ -1124,12 +1144,17 @@ class Session:
                     moved_by = splats["means"].data - held
                     splats["means"].data.copy_(held + moved_by * (rates / most_rate).unsqueeze(-1))
                     held = splats["means"].detach().clone()
-                    # The strategy moves and adds Gaussians; the noise is added here,
-                    # each Gaussian's by its own rate at the next step.
+                    # The strategy moves and adds Gaussians (adds none while most of
+                    # those there are go unused); the noise is added here, each
+                    # Gaussian's by its own rate at the next step.
+                    room = strategy.cap_max
+                    if step % strategy.refine_every == 0 and unused(splats) > cfg.spare:
+                        strategy.cap_max = min(room, len(splats["means"]))
                     strategy.step_post_backward(
                         params=splats, optimizers=optimizers, state=strategy_state,
                         step=step, info=info, lr=0.0,
                     )
+                    strategy.cap_max = room
                     means = splats["means"].detach()
                     if len(means) != len(held) or step % strategy.refine_every == 0:
                         self.lead = inherit_rates(self.lead, held, means)
@@ -1137,11 +1162,16 @@ class Session:
                           * own_rates(self.lead, step + 1, self.slope, schedule.end), cfg.noise_most)
             elif mcmc:
                 # The noise it would add to positions is added here instead (shake), by
-                # the rate the next step will use.
+                # the rate the next step will use. No Gaussians are added while most of
+                # those there are go unused.
+                room = strategy.cap_max
+                if step % strategy.refine_every == 0 and unused(splats) > cfg.spare:
+                    strategy.cap_max = min(room, len(splats["means"]))
                 strategy.step_post_backward(
                     params=splats, optimizers=optimizers, state=strategy_state,
                     step=step, info=info, lr=0.0,
                 )
+                strategy.cap_max = room
                 with torch.no_grad():
                     shake(splats, means_lr * strategy.noise_lr * cfg.noise
                           * schedule.factor(step + 1), cfg.noise_most)
