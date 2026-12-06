@@ -354,6 +354,7 @@ scripts/                what runs on the computer in between
   app_check.py          run the headset app's renderer in the Unity editor against a server
   config.sh             shared settings, read from local.env (see local.env.example)
   calibrate_scan.py     measures the camera-to-pose time offset on a recorded scan
+  pose_check.py         sets a scan's poses beside what its pictures say (feature matches)
   pull_capture.sh       copy an OpenQuestCapture recording off the headset
   quest_to_colmap.py    OpenQuestCapture recording -> COLMAP workspace
 docs/
@@ -504,6 +505,19 @@ would pin it down more tightly. One thing is still borrowed: the lens positions 
 of another Quest 3, and this one reports its own a millimetre and a twentieth of a degree
 away.
 
+That offset is not one number, though. A pose read in a frame is the head predicted for
+when the frame reaches the eyes, and how far ahead that is depends on how long frames
+take: 27 ms on a scan, when only the room is shown, and some 40 ms more once a scene of
+several hundred thousand Gaussians is drawn. Photos added while the scene trained were
+therefore given the head of 40 ms later. `scripts/pose_check.py` shows it without
+training anything: for pairs of photos that see the same things it works out the turn
+between the two cameras from matched features and sets it beside the turn their poses
+give. On a walk of 387 photos the scan's own photos agreed with their poses to 0.5° (at
+0 to 15 ms), and those added were 1.6° out at 15 ms and 0.9° at 45 to 60. Since app 1.7
+each pose is noted with the moment it is for, which the headset tells
+(`OpenXRInputProvider_GetPredictedDisplayTime`), and the offset the app names is 0 until
+it is measured again on a scan made that way.
+
 **How PSNR is measured changed with this.** Every eighth moment of a scan is held out,
 and the two photos the two cameras take at one moment are now held out together. Before,
 a held-out photo had its twin from the other camera, 6 cm away, in the training set, and
@@ -602,6 +616,8 @@ Training server:
 | `POST /scan/frame?id=&side=&n=&t=&w=&h=` | One photo of a scan (JPEG body) |
 | `POST /scan/finish?id=` | The head pose history; starts conversion, upload and training (`"topup": true` in its options: more photos may follow) |
 | `POST /scan/path?id=` | While that scan trains: a piece of the head's path, `{"poses": [...]}`. Photos sent since with `/scan/frame` get their poses from it and join the run; answers how many have |
+| `POST /scan/again?id=` | Train a scan again from what was kept of it, the photos added while it trained included: all from the start (scene `<id>-all`), or with `{"walk": true}` as it happened, each later photo at the moment it was taken (`<id>-walk`). `"steps"`, `"cap"`, `"speed"`, `"later_latency_ms"` (another latency for the photos added) and `"train"` (options for the training server, as they are) |
+| `GET /scan/photos?id=` | Each left-camera photo with the pose it was given; `&latency_ms=` tries another latency |
 | `GET /scan/status`, `POST /scan/reset` | Where the scan is in that pipeline; forget it |
 | `GET /recordings/NAME.lspl` | A local recording, for playback |
 | `POST /mirror/frame` | One JPEG of the headset's view; answers whether anyone is watching |
