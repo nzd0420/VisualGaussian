@@ -273,6 +273,11 @@ class TrainConfig:
     grow_each: int = 2000  # and never more than this many for one photo
     grow_most: int = 4
     max_views: int = 1500
+    # The noise MCMC adds to the positions of faint Gaussians: times this, and none
+    # moved further than `noise_most` times its own size (0: any distance).
+    noise: float = 1.0
+    noise_most: float = 0.0
+    refine_every: int = 50  # Gaussians are moved and added every this many steps
 
 
 def _knn_mean_dist(points: torch.Tensor) -> torch.Tensor:
@@ -396,16 +401,22 @@ def inherit_rates(lead: torch.Tensor, before: torch.Tensor, means: torch.Tensor)
 
 
 @torch.no_grad()
-def shake(splats, scaler: torch.Tensor):
+def shake(splats, scaler, most: float = 0.0):
     """The noise the MCMC strategy adds to positions (gsplat's inject_noise_to_position),
-    with a size for each Gaussian instead of one for all."""
+    with a size for each Gaussian instead of one for all. With `most`, no Gaussian is
+    moved further than that many times its own longest axis."""
     opacities = torch.sigmoid(splats["opacities"].flatten())
     covars, _ = gsplat_ops.quat_scale_to_covar_preci(
         splats["quats"], torch.exp(splats["scales"]),
         compute_covar=True, compute_preci=False, triu=False)
     faint = 1.0 / (1.0 + torch.exp(-100.0 * ((1.0 - opacities) - 0.995)))
     noise = torch.randn_like(splats["means"]) * (faint * scaler).unsqueeze(-1)
-    splats["means"].add_(torch.einsum("bij,bj->bi", covars, noise))
+    moved = torch.einsum("bij,bj->bi", covars, noise)
+    if most > 0:
+        longest = torch.exp(splats["scales"]).amax(dim=-1)
+        far = moved.norm(dim=-1).clamp_min(1e-12)
+        moved = moved * (most * longest / far).clamp(max=1.0).unsqueeze(-1)
+    splats["means"].add_(moved)
 
 
 @torch.no_grad()
@@ -1002,7 +1013,7 @@ class Session:
         mcmc = cfg.strategy == "mcmc"
         if mcmc:
             # Grow every 50 steps so the cap is reached well before the end of a short run.
-            strategy = MCMCStrategy(cap_max=cfg.cap, refine_every=50,
+            strategy = MCMCStrategy(cap_max=cfg.cap, refine_every=max(int(cfg.refine_every), 10),
                                     refine_stop_iter=schedule.refine_stop)
             strategy.check_sanity(splats, optimizers)
             strategy_state = strategy.initialize_state()
@@ -1122,14 +1133,18 @@ class Session:
                     means = splats["means"].detach()
                     if len(means) != len(held) or step % strategy.refine_every == 0:
                         self.lead = inherit_rates(self.lead, held, means)
-                    shake(splats, means_lr * strategy.noise_lr
-                          * own_rates(self.lead, step + 1, self.slope, schedule.end))
+                    shake(splats, means_lr * strategy.noise_lr * cfg.noise
+                          * own_rates(self.lead, step + 1, self.slope, schedule.end), cfg.noise_most)
             elif mcmc:
-                # The noise it adds to positions goes by the rate the next step will use.
+                # The noise it would add to positions is added here instead (shake), by
+                # the rate the next step will use.
                 strategy.step_post_backward(
                     params=splats, optimizers=optimizers, state=strategy_state,
-                    step=step, info=info, lr=means_lr * schedule.factor(step + 1),
+                    step=step, info=info, lr=0.0,
                 )
+                with torch.no_grad():
+                    shake(splats, means_lr * strategy.noise_lr * cfg.noise
+                          * schedule.factor(step + 1), cfg.noise_most)
             else:
                 strategy.step_post_backward(
                     params=splats, optimizers=optimizers, state=strategy_state,
