@@ -451,7 +451,10 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                 # Every left-camera photo of a scan with the pose it was taken from.
                 query = parse_qs(urlparse(self.path).query)
                 try:
-                    found = photo_poses(scans._dir(query["id"][0]), scans.calibration, scans.latency_ms)
+                    # `latency_ms` tries another figure for how long before its
+                    # timestamp a photo was taken than the one scans are built with.
+                    latency = float(query.get("latency_ms", [scans.latency_ms])[0])
+                    found = photo_poses(scans._dir(query["id"][0]), scans.calibration, latency)
                 except (KeyError, ValueError, OSError):
                     return self._reply(404, b"{}", "application/json")
                 return self._reply(200, json.dumps(found).encode(), "application/json")
