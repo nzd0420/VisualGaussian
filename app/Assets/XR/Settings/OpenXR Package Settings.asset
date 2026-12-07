@@ -443,6 +443,7 @@ MonoBehaviour:
   - {fileID: 2620031148187481097}
   - {fileID: 3936044305548172780}
   - {fileID: -3071318061197321691}
+  - {fileID: 6819135758217906877}
   customLoaderName: 
   m_renderMode: 1
   m_latencyOptimization: 0
@@ -1588,6 +1589,28 @@ MonoBehaviour:
   featureIdInternal: com.unity.openxr.feature.input.eyetracking
   openxrExtensionStrings: XR_EXT_eye_gaze_interaction
   company: Unity
+  priority: 0
+  targetOpenXRApiVersion: 
+  required: 0
+  customRuntimeLoaderName: 
+--- !u!114 &6819135758217906877
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 14413b144cccd440bb273f05deea3797, type: 3}
+  m_Name: HeadTrack Android
+  m_EditorClassIdentifier: Assembly-CSharp::Darkroom.HeadTrack
+  m_enabled: 1
+  nameUi: 'Darkroom: the head at a moment'
+  version: 1.0.0
+  featureIdInternal: app.darkroom.headtrack
+  openxrExtensionStrings: 
+  company: Darkroom
   priority: 0
   targetOpenXRApiVersion: 
   required: 0

@@ -74,10 +74,10 @@ def main():
             name = f"cal-{args.scan}-{tag}"
             if LOCAL:
                 out = SCENES / name
-                summary = build_workspace(scan_dir, out, lenses, offset)
+                summary = build_workspace(scan_dir, out, lenses, offset, track=True)
             else:
                 out = CAPTURES / "_cal" / name
-                summary = build_workspace(scan_dir, out, lenses, offset, copy_images=False)
+                summary = build_workspace(scan_dir, out, lenses, offset, copy_images=False, track=True)
                 remote = f"{REMOTE}/{name}"
                 subprocess.run(["ssh", HOST, f"mkdir -p {remote} && ln -sfn {images} {remote}/images"], check=True)
                 subprocess.run(["rsync", "-az", f"{out}/sparse", f"{out}/quest_capture.json", f"{HOST}:{remote}/"], check=True)

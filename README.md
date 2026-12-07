@@ -516,7 +516,16 @@ give. On a walk of 387 photos the scan's own photos agreed with their poses to 0
 0 to 15 ms), and those added were 1.6° out at 15 ms and 0.9° at 45 to 60. Since app 1.7
 each pose is noted with the moment it is for, which the headset tells
 (`OpenXRInputProvider_GetPredictedDisplayTime`), and the offset the app names is 0 until
-it is measured again on a scan made that way.
+it is measured again on a scan made that way. A scan made with 1.7 bore that out for its
+own photos (0.52° at 0 ms) and left the photos added while it trained a degree out
+whatever the offset (best at 10 to 20 ms): what a frame is given is a prediction of the
+head, made further ahead the slower the frames, and a photo's pose was two of those with
+a line drawn between. From app 1.8 a photo brings the head with it, as the headset
+tracked it at the photo's own timestamp (`HeadTrack.cs` asks OpenXR's `xrLocateSpace`
+for that moment, which Unity does not pass on), and the server uses that where it came
+(`head_of` in `scripts/webxr_scan.py`). `pose_check.py --track`, and `"track": true`
+when a scan is trained again, pair the same photos with the path as before, to set the
+two side by side. 1.8 has not yet run on the headset.
 
 What is left of that, and what a headset drifts by over a walk, the trainer takes up
 itself. For a headset's scan each moment has a small turn and a small move of its

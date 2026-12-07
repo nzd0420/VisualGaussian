@@ -22,6 +22,7 @@ from __future__ import annotations
 import bisect
 import http.client
 import json
+import math
 import os
 import shutil
 import struct
@@ -180,6 +181,17 @@ class PoseHistory:
         return quat_to_matrix(slerp(self.q[i - 1], self.q[i], a)), (1 - a) * self.p[i - 1] + a * self.p[i]
 
 
+def head_of(record: dict, history: PoseHistory, t_ms: float, window_ms: float, track: bool = False):
+    """The head when a photo was taken: rotation and position. A photo that came with
+    the head as the headset tracked it at the photo's own moment (app 1.8 on) has that.
+    Any other, or every one when `track` is set, is paired with the head's path at
+    `t_ms`: frame-by-frame predictions, interpolated."""
+    given = record.get("head")
+    if given and not track:
+        return quat_to_matrix(np.array(given[3:7], dtype=float)), np.array(given[:3], dtype=float)
+    return history.at(t_ms, window_ms)
+
+
 def read_poses(scan_dir: Path) -> list:
     """A scan's head path: what came when it was finished, and the pieces sent after
     that, while photos were still being added (TopUp)."""
@@ -273,11 +285,13 @@ def depth_points(captures: list, frames: list, lenses: dict, times: dict, images
 
 def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: float,
                     window_ms: float = 200.0, copy_images: bool = True,
-                    until_ms: float | None = None, later: tuple | None = None) -> dict:
+                    until_ms: float | None = None, later: tuple | None = None,
+                    track: bool = False) -> dict:
     """Pair every received frame with its camera pose and write the COLMAP workspace.
     With `until_ms`, only the frames taken before that moment: the scan as it was when
     it was finished, without the photos added after. `later` is (a moment, a latency):
-    frames taken from that moment on are paired by that latency instead."""
+    frames taken from that moment on are paired by that latency instead. `track` pairs
+    every photo with the head's path, also one that came with its own head (head_of)."""
     history = PoseHistory(read_poses(scan_dir))
     records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
     if out.exists():
@@ -293,7 +307,7 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
         if until_ms is not None and record["t"] - latency_ms >= until_ms:
             continue
         own = later[1] if later is not None and record["t"] - latency_ms >= later[0] else latency_ms
-        head = history.at(record["t"] - own, window_ms)
+        head = head_of(record, history, record["t"] - own, window_ms, track)
         if head is None:
             dropped += 1
             continue
@@ -340,7 +354,7 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
 
 
 def photo_poses(scan_dir: Path, calibration: dict, latency_ms: float, side: str = "left",
-                window_ms: float = 200.0) -> dict:
+                window_ms: float = 200.0, track: bool = False) -> dict:
     """Where each photo of one camera was taken, in three.js room coordinates.
 
     The same poses that training uses, for a viewer that wants to stand where a photo
@@ -354,7 +368,7 @@ def photo_poses(scan_dir: Path, calibration: dict, latency_ms: float, side: str 
             continue
         lens = lens or Lens(calibration[side], record["width"], record["height"],
                             sent_intrinsics(record))
-        head = history.at(record["t"] - latency_ms, window_ms)
+        head = head_of(record, history, record["t"] - latency_ms, window_ms, track)
         if head is None:
             continue
         R, C = lens.pose(*head)  # COLMAP world, OpenCV camera
@@ -396,8 +410,9 @@ class TopUp:
 
     def __init__(self, scan_id: str, scan_dir: Path, out: Path, calibration: dict,
                  latency_ms: float, upstream: tuple, window_ms: float = 200.0,
-                 patience_s: float = 15.0):
+                 patience_s: float = 15.0, track: bool = False):
         self.scan_id, self.scan_dir, self.out = scan_id, scan_dir, out
+        self.track = track  # pair every photo with the path, also one that brings its head
         self.calibration, self.latency_ms, self.window_ms = calibration, latency_ms, window_ms
         self.upstream, self.patience_s = upstream, patience_s
         records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
@@ -445,13 +460,13 @@ class TopUp:
         now = time.time()
         for record, came in self.waiting:
             t = record["t"] - self.latency_ms
-            if t > self.history.last:
+            if t > self.history.last and (self.track or not record.get("head")):
                 if now - came > self.patience_s:
                     self.dropped += 1
                 else:
                     still.append((record, came))
                 continue
-            head = self.history.at(t, self.window_ms)
+            head = head_of(record, self.history, t, self.window_ms, self.track)
             if head is None:
                 self.dropped += 1
                 continue
@@ -512,7 +527,7 @@ class Scans:
         return CAPTURES / safe
 
     def add_frame(self, scan_id: str, side: str, n: int, t: float, width: int, height: int,
-                  jpeg: bytes, intrinsics: dict | None = None):
+                  jpeg: bytes, intrinsics: dict | None = None, head: list | None = None):
         if side not in ("left", "right"):
             raise ValueError("bad side")
         scan_dir = self._dir(scan_id)
@@ -523,6 +538,12 @@ class Scans:
         path.write_bytes(jpeg)
         record = {"side": side, "n": n, "t": t, "width": width, "height": height,
                   **(intrinsics or {})}
+        if head is not None:
+            # The head at this photo's moment, as the headset tracked it: px, py, pz,
+            # qx, qy, qz, qw, as a pose of the path is written.
+            if len(head) != 7 or not all(math.isfinite(value) for value in head):
+                raise ValueError("bad head pose")
+            record["head"] = head
         with self.lock:
             with open(scan_dir / "frames.jsonl", "a") as f:
                 f.write(json.dumps(record) + "\n")
@@ -568,7 +589,8 @@ class Scans:
         nothing is added along the way. `"train"` holds options for the training server
         that are passed on as they are; `"speed"` plays a walk faster than it was;
         `"later_latency_ms"` pairs the photos added with the head's path by another
-        latency than the scan's own."""
+        latency than the scan's own; `"track"` pairs every photo with the path, also
+        those that came with the head at their own moment (head_of)."""
         scan_dir = self._dir(scan_id)
         if not (scan_dir / "frames.jsonl").exists() or not (scan_dir / "poses.json").exists():
             raise ValueError(f"nothing is kept of a scan {scan_dir.name}")
@@ -588,8 +610,9 @@ class Scans:
             finished = PoseHistory(json.loads((scan_dir / "poses.json").read_text())).last
             until = finished if walk else None
             later_latency = float(options.get("later_latency_ms", latency))
+            track = bool(options.get("track"))
             summary = build_workspace(scan_dir, out, self.calibration, latency, until_ms=until,
-                                      later=(finished, later_latency))
+                                      later=(finished, later_latency), track=track)
             start = {"scene": name, "max_steps": int(options.get("steps", self.steps)), "record": False}
             if "cap" in options:
                 start["cap"] = max(10_000, min(int(options["cap"]), 1_000_000))
@@ -605,7 +628,8 @@ class Scans:
             self._set(name, "training", frames=summary["frames"])
             if not walk:
                 return
-            topup = TopUp(name, scan_dir, out, self.calibration, later_latency, self.upstream)
+            topup = TopUp(name, scan_dir, out, self.calibration, later_latency, self.upstream,
+                          track=track)
             self.topup = topup
             records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
             later = sorted((r for r in records if r["t"] - latency >= until), key=lambda r: (r["t"], r["side"]))

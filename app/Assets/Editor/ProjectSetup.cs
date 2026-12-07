@@ -84,11 +84,13 @@ namespace Darkroom.EditorTools
                 // Boundary visibility lets the app ask for no boundary (Headset.cs).
                 // Anchors keep a scan on the real room when the headset moves its
                 // coordinates under it (Room.cs).
+                // HeadTrack is the app's own: the head at a photo's moment (HeadTrack.cs).
                 if (type == "MetaQuestFeature" || type == "OculusTouchControllerProfile"
                     || type == "MetaQuestTouchPlusControllerProfile"
                     || type == "ARSessionFeature" || type == "ARCameraFeature"
                     || type == "OpenXRCompositionLayersFeature"
-                    || type == "BoundaryVisibilityFeature" || type == "ARAnchorFeature")
+                    || type == "BoundaryVisibilityFeature" || type == "ARAnchorFeature"
+                    || type == "HeadTrack")
                 {
                     feature.enabled = true;
                     EditorUtility.SetDirty(feature);

@@ -98,7 +98,8 @@ namespace Darkroom
         readonly List<double[]> poses = new List<double[]>();
         // A picture waits here to be converted, one a frame: converting takes a few
         // milliseconds of the main thread, and two at once would cost a frame.
-        readonly Queue<(int side, XRCpuImage image, bool more)> taken = new Queue<(int, XRCpuImage, bool)>();
+        readonly Queue<(int side, XRCpuImage image, bool more, double takenAt, string head)> taken
+            = new Queue<(int, XRCpuImage, bool, double, string)>();
         // Taking photos does not wait for the link: they queue here and go out behind.
         readonly ConcurrentQueue<Photo> encoded = new ConcurrentQueue<Photo>();
         readonly Queue<Photo> waiting = new Queue<Photo>();
@@ -114,6 +115,19 @@ namespace Darkroom
         string poseClock = "";
         double bootAheadMs, bootAheadAt = -1e9, aheadSaidAt;
         float aheadMost;
+        // The head at a photo's own moment, asked of the headset (HeadTrack). `shownNs` is
+        // the moment this frame is for on the headset's clock and `shownMs` the same on
+        // NowMs's, which is how a photo's moment is put on the headset's clock. The pose
+        // the headset gives is set beside each frame's own, asked for the same moment:
+        // `headTurn` and `headShift` are what lies between the two, which is kept and
+        // added, and `headOff`, `headOffMm` how far a frame's is from what is kept.
+        long shownNs;
+        double shownMs;
+        bool shownKnown, headKnown;
+        Quaternion headTurn = Quaternion.identity;
+        Vector3 headShift;
+        float headOff, headOffMm;
+        int headGiven, headMissed, headFrames, headless;
         int encoding;
         string imageClock = "";
 
@@ -435,6 +449,7 @@ namespace Darkroom
             freshAt = NowMs;
             sendAfter = 0.0;
             numbers[0] = numbers[1] = 0;
+            headGiven = headMissed = 0;
             lastStamp[0] = lastStamp[1] = 0.0;
             photoAt = 0.0;
             Note = "";
@@ -514,6 +529,7 @@ namespace Darkroom
         {
             double ahead = AheadMs;
             string clock = "assumed";
+            shownKnown = false;
 #if UNITY_ANDROID && !UNITY_EDITOR
             if (poseClock != "none")
             {
@@ -521,6 +537,7 @@ namespace Darkroom
                 {
                     if (PredictedDisplayTime(out long nanoseconds) && nanoseconds > 0)
                     {
+                        shownNs = nanoseconds;
                         // The headset's time is on one of the two clocks that count from
                         // boot; which, is seen from its being a moment from now.
                         double shown = nanoseconds / 1e6;
@@ -528,6 +545,7 @@ namespace Darkroom
                         {
                             ahead = shown - now;
                             clock = "awake since boot";
+                            shownKnown = true;
                         }
                         else
                         {
@@ -544,6 +562,7 @@ namespace Darkroom
                             {
                                 ahead = since;
                                 clock = "since boot";
+                                shownKnown = true;
                             }
                         }
                     }
@@ -563,13 +582,50 @@ namespace Darkroom
             }
             Ahead = 0.95f * Ahead + 0.05f * (float)ahead;
             aheadMost = Mathf.Max(aheadMost, (float)ahead);
+            shownMs = now + ahead;
             if ((State == Phase.Scanning || Adding) && now - aheadSaidAt > 10000.0)
             {
                 Debug.Log($"[darkroom] poses: {Ahead:F0} ms ahead on average, {aheadMost:F0} at most in the last 10 s");
+                Debug.Log(!HeadTrack.Ready
+                    ? $"[darkroom] head: the headset is not asked for it at a photo's moment ({HeadTrack.Trouble})"
+                    : $"[darkroom] head: asked of the headset for {headGiven} photos, {headMissed} without;"
+                      + $" beside a frame's own it is {headOff:F2} deg and {headOffMm:F1} mm out on average"
+                      + $" (kept between them: {Quaternion.Angle(Quaternion.identity, headTurn):F2} deg,"
+                      + $" {headShift.magnitude * 1000f:F1} mm)");
                 aheadSaidAt = now;
                 aheadMost = 0f;
             }
             return now + ahead;
+        }
+
+        /// <summary>
+        /// The head at the moment a photo was taken (on NowMs's clock), as the headset
+        /// tracked it, written as a pose of the path is: position, then rotation, in the
+        /// room and in WebXR's axes. Null when the headset cannot be asked, or when what
+        /// it gives does not sit steadily beside the frames' own poses (then something is
+        /// not understood, and the server pairs the photo with the path as before).
+        /// </summary>
+        string HeadAt(double takenAt)
+        {
+            Transform head = Camera.main != null ? Camera.main.transform : null;
+            if (head == null || !shownKnown || !headKnown || headOff > 1f || headOffMm > 10f
+                || !HeadTrack.At(shownNs - (long)((shownMs - takenAt) * 1e6), out Vector3 position, out Quaternion rotation))
+            {
+                headMissed++;
+                return null;
+            }
+            headGiven++;
+            position += rotation * headShift;
+            rotation *= headTurn;
+            if (head.parent != null)
+            {
+                position = head.parent.TransformPoint(position);
+                rotation = head.parent.rotation * rotation;
+            }
+            Vector3 p = Room.Point(position);
+            Quaternion q = Room.Rotation(rotation);
+            return string.Format(CultureInfo.InvariantCulture, "{0:F4},{1:F4},{2:F4},{3:F6},{4:F6},{5:F6},{6:F6}",
+                p.x, p.y, -p.z, -q.x, -q.y, q.z, q.w);
         }
 
         void NotePose()
@@ -586,6 +642,35 @@ namespace Darkroom
             }
             lastRotation = turned;
             lastPoseMs = now;
+            if (shownKnown && HeadTrack.At(shownNs, out Vector3 askedAt, out Quaternion asked))
+            {
+                Quaternion back = Quaternion.Inverse(asked);
+                Quaternion turn = back * head.localRotation;
+                Vector3 shift = back * (head.localPosition - askedAt);
+                if (!headKnown)
+                {
+                    headTurn = turn;
+                    headShift = shift;
+                    headKnown = true;
+                }
+                headOff = 0.98f * headOff + 0.02f * Quaternion.Angle(headTurn, turn);
+                headOffMm = 0.98f * headOffMm + 0.02f * (shift - headShift).magnitude * 1000f;
+                headTurn = Quaternion.Slerp(headTurn, turn, 0.02f);
+                headShift = Vector3.Lerp(headShift, shift, 0.02f);
+                if (++headFrames == 300)
+                {
+                    // Once, a few seconds in: whether the headset's answer and the
+                    // frames' poses are the same thing, which everything here rests on.
+                    Debug.Log($"[darkroom] head: the headset says where it is at a moment; beside a frame's own pose"
+                        + $" that is {headOff:F2} deg and {headOffMm:F1} mm out on average over 300 frames"
+                        + $" (kept between them: {Quaternion.Angle(Quaternion.identity, headTurn):F2} deg,"
+                        + $" {headShift.magnitude * 1000f:F1} mm)");
+                }
+            }
+            else if (++headless == 300)
+            {
+                Debug.Log($"[darkroom] head: the headset is not asked for it at a photo's moment ({(shownKnown ? HeadTrack.Trouble.Length > 0 ? HeadTrack.Trouble : "it gave no answer" : "no clock for it")})");
+            }
             // What is sent is where the head is in the room, not in the headset's
             // coordinates, which can move while the room stays (Room).
             Vector3 p = Room.Point(head.position);
@@ -685,23 +770,25 @@ namespace Darkroom
                 return;
             }
             lastStamp[side] = image.timestamp;
-            taken.Enqueue((side, image, State != Phase.Scanning));
+            // Its moment, and the head at that moment, while it is still only just past.
+            double takenAt = NowMs - AgeMs(image.timestamp);
+            taken.Enqueue((side, image, State != Phase.Scanning, takenAt, HeadAt(takenAt)));
             if (side == 0) Mark();
         }
 
         void ConvertOne()
         {
-            var (side, image, more) = taken.Dequeue();
+            var (side, image, more, takenAt, headAt) = taken.Dequeue();
             using (image)
             {
                 var cameras = cameraManager.subsystem as MetaOpenXRCameraSubsystem;
-                double takenAt = NowMs - AgeMs(image.timestamp);
                 float scale = Mathf.Min(1f, (float)MaxSide / Mathf.Max(image.width, image.height));
                 int width = Mathf.RoundToInt(image.width * scale), height = Mathf.RoundToInt(image.height * scale);
                 string name = side == 0 ? "left" : "right";
                 var query = new StringBuilder();
                 query.AppendFormat(CultureInfo.InvariantCulture, "/scan/frame?id={0}&side={1}&n={2}&t={3:F3}&w={4}&h={5}",
                     scanId, name, numbers[side]++, takenAt, width, height);
+                if (headAt != null) query.Append("&head=").Append(headAt);
                 var position = side == 0 ? MetaOpenXRCameraSubsystem.CameraPosition.LeftEye
                     : MetaOpenXRCameraSubsystem.CameraPosition.RightEye;
                 XRCameraIntrinsics lens = default;

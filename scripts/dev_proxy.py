@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 
 import re
 
-from webxr_scan import Scans, lens_in_head, photo_poses, settings
+from webxr_scan import Scans, lens_in_head, photo_poses, read_poses, settings
 
 ROOT = (Path(__file__).resolve().parent.parent / "viewer").resolve()
 RECORDINGS = (Path(__file__).resolve().parent.parent / "recordings").resolve()
@@ -454,7 +454,10 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                     # `latency_ms` tries another figure for how long before its
                     # timestamp a photo was taken than the one scans are built with.
                     latency = float(query.get("latency_ms", [scans.latency_ms])[0])
-                    found = photo_poses(scans._dir(query["id"][0]), scans.calibration, latency)
+                    # `track=1` pairs every photo with the head's path, also those that
+                    # came with the head at their own moment.
+                    found = photo_poses(scans._dir(query["id"][0]), scans.calibration, latency,
+                                        track=query.get("track", ["0"])[0] == "1")
                 except (KeyError, ValueError, OSError):
                     return self._reply(404, b"{}", "application/json")
                 return self._reply(200, json.dumps(found).encode(), "application/json")
@@ -470,13 +473,17 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                 return self._reply(200, data, "image/jpeg")
             if self.path.startswith("/scan/poses"):
                 # The head path of a recorded scan, thinned to about 30 samples a second,
-                # so a desktop viewer can retrace it.
+                # so a desktop viewer can retrace it. `all=1`: every pose there is, those
+                # sent while photos were added included, for looking into a scan.
                 query = parse_qs(urlparse(self.path).query)
                 try:
-                    rows = json.loads((scans._dir(query["id"][0]) / "poses.json").read_text())
+                    if query.get("all", ["0"])[0] == "1":
+                        rows = read_poses(scans._dir(query["id"][0]))
+                    else:
+                        rows = json.loads((scans._dir(query["id"][0]) / "poses.json").read_text())[::3]
                 except (KeyError, ValueError, OSError):
                     return self._reply(404, b"[]", "application/json")
-                return self._reply(200, json.dumps(rows[::3]).encode(), "application/json")
+                return self._reply(200, json.dumps(rows).encode(), "application/json")
             if self.path.startswith("/scan/status"):
                 return self._reply(200, json.dumps(scans.report()).encode(), "application/json")
             if self.path.startswith("/api/recordings"):
@@ -522,9 +529,11 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                 if url.path == "/scan/frame":
                     # A sender that knows its camera's intrinsics for this picture gives them.
                     given = {key: float(query[key]) for key in ("fx", "fy", "cx", "cy") if key in query}
+                    # And one that asked the headset where the head was at that moment.
+                    head = [float(value) for value in query["head"].split(",")] if "head" in query else None
                     scans.add_frame(query["id"], query["side"], int(query["n"]), float(query["t"]),
                                     int(query["w"]), int(query["h"]), body,
-                                    given if len(given) == 4 else None)
+                                    given if len(given) == 4 else None, head)
                 elif url.path == "/scan/depth":
                     scans.add_depth(query["id"], float(query["t"]), body)
                 elif url.path == "/scan/path":

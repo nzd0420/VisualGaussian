@@ -27,6 +27,9 @@ parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
 parser.add_argument("scan", help="the scan's id, e.g. scan-142047")
 parser.add_argument("--latencies", default="15,0,30,45,60,80,100", help="in ms, the first is the one pairs are chosen by")
 parser.add_argument("--pairs", type=int, default=40, help="pairs of each kind to try")
+parser.add_argument("--track", action="store_true",
+                    help="pair every photo with the head's path, also those that came with the head "
+                         "at their own moment (app 1.8 on), which a latency does nothing to")
 args = parser.parse_args()
 env = Path(__file__).with_name("local.env")
 if env.exists():
@@ -47,7 +50,8 @@ def fetch(path):
             pass
     raise SystemExit("no answer")
 
-sets = {L: json.loads(fetch(f"/scan/photos?id={scan}&latency_ms={L}")) for L in lats}
+sets = {L: json.loads(fetch(f"/scan/photos?id={scan}&latency_ms={L}" + ("&track=1" if args.track else "")))
+        for L in lats}
 base = sets[lats[0]]
 names = [p["name"] for p in base["photos"]]
 for L in lats:  # a latency can lose a photo at the ends: keep those all have
