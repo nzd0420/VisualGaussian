@@ -525,7 +525,15 @@ tracked it at the photo's own timestamp (`HeadTrack.cs` asks OpenXR's `xrLocateS
 for that moment, which Unity does not pass on), and the server uses that where it came
 (`head_of` in `scripts/webxr_scan.py`). `pose_check.py --track`, and `"track": true`
 when a scan is trained again, pair the same photos with the path as before, to set the
-two side by side. 1.8 has not yet run on the headset.
+two side by side. A walk made with 1.8 (790 photos, 662 of them added) did not bear the
+guess out: 388 of the left camera's 395 photos came with the headset's answer, it differs
+from the path's by 0.2° and 2 mm at the median, and on the same pairs of photos it agrees
+with the pictures no better (between photos added 0.83° against 0.85°; between the
+scan's own 0.72° against 0.61°). What the pairs do show, with `pose_check.py --apart`, is
+that the disagreement grows with how long apart two photos were taken, either way: 0.6°
+within 5 s, 0.75° to 0.9° between 5 s and 3 minutes, 1.1° at 3 to 8 minutes and 1.2°
+beyond. Photos added on a walk are compared across minutes and the scan's across seconds,
+so most of the degree is the headset's drift over the walk, not the moment a pose is for.
 
 What is left of that, and what a headset drifts by over a walk, the trainer takes up
 itself. For a headset's scan each moment has a small turn and a small move of its

@@ -14,7 +14,13 @@ On a real walk of December 2026 this showed the scan's photos within half a degr
 to 15 ms, and those added 1.6 degrees out at 15 ms and 0.9 at 45 to 60: their poses were
 noted some 40 ms late, which is what made the scene come apart as it grew.
 
-Needs numpy and opencv (with SIFT). The backend's address and token are read from
+A scan made with app 1.8 (December 2026), whose photos bring the head with them, showed
+them no nearer than the path gave (0.83 against 0.85 degrees between photos added, on
+the same pairs), and with --apart what is left: two photos taken within 5 s of each other
+are 0.6 degrees out, two taken 8 minutes apart 1.2, either way. That is the headset's own
+drift over a walk, which no moment mends.
+
+Needs numpy and opencv (with SIFT; 4.11 was used, 5.1's findEssentialMat fails on these). The backend's address and token are read from
 scripts/local.env (CLOUD_URL, ACCESS_TOKEN) or the environment.
 """
 import argparse, json, os, sys, tempfile, urllib.request
@@ -30,6 +36,9 @@ parser.add_argument("--pairs", type=int, default=40, help="pairs of each kind to
 parser.add_argument("--track", action="store_true",
                     help="pair every photo with the head's path, also those that came with the head "
                          "at their own moment (app 1.8 on), which a latency does nothing to")
+parser.add_argument("--apart", action="store_true",
+                    help="group the pairs by how long apart the two photos were taken instead (at the "
+                         "first latency): what grows with that is the headset's drift, not a photo's moment")
 args = parser.parse_args()
 env = Path(__file__).with_name("local.env")
 if env.exists():
@@ -104,6 +113,28 @@ def seen(i, j):
 
 R0, C0 = poses[lats[0]]
 rng = np.random.default_rng(1)
+if args.apart:
+    spans = [(0, 5), (5, 20), (20, 60), (60, 180), (180, 480), (480, 1e9)]
+    near = {span: [] for span in spans}
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            apart = np.linalg.norm(C0[i] - C0[j]); facing = np.degrees(np.arccos(np.clip(R0[i][:, 2] @ R0[j][:, 2], -1, 1)))
+            if 0.1 < apart < 1.0 and facing < 30 and j - i > 3:
+                seconds = abs(times[names[j]] - times[names[i]]) / 1000
+                near[next(span for span in spans if span[0] <= seconds < span[1])].append((i, j))
+    print("taken how long apart: pairs matched, then the median degrees poses and pictures disagree by (and three quarters within)")
+    for span, some in near.items():
+        out = []
+        for k in rng.permutation(len(some))[: most * 3]:
+            i, j = some[k]
+            Re = seen(i, j)
+            if Re is not None:
+                out.append(float(np.degrees(np.arccos(np.clip((np.trace(Re @ (R0[j].T @ R0[i]).T) - 1) / 2, -1, 1)))))
+            if len(out) >= most:
+                break
+        label = f"{span[0]:g} to {span[1]:g} s" if span[1] < 1e9 else f"over {span[0]:g} s"
+        print(f"  {label}: {len(out)} of {len(some)}" + (f", {np.median(out):.2f} ({np.percentile(out, 75):.2f})" if out else ""), flush=True)
+    sys.exit(0)
 pairs = {"scan-scan": [], "scan-added": [], "added-added": []}
 for i in range(len(names)):
     for j in range(i + 1, len(names)):
