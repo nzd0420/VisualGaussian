@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- The page shots.py drives in a headless browser: it draws one frame of a recorded
+     training run from a camera it is told, with the viewer's own renderer. -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>html, body { margin: 0; background: #000; overflow: hidden; } canvas { display: block; }</style>
+  <script type="importmap">
+    { "imports": {
+        "three": "/viewer/vendor/three/three.module.js",
+        "three/addons/": "/viewer/vendor/three/addons/",
+        "@sparkjsdev/spark": "/viewer/vendor/spark.module.js"
+    } }
+  </script>
+</head>
+<body>
+  <script type="module" src="shots.js"></script>
+</body>
+</html>

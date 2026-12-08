@@ -280,7 +280,7 @@ class TrainConfig:
     refine_every: int = 100  # Gaussians are moved and added every this many steps
     # No Gaussians are added while more than this share of them is nearly transparent
     # (unused): new places then get theirs from the faintest elsewhere.
-    spare: float = 0.6
+    spare: float = 0.5
     # And of those that have faded out, no more are put beside the ones in use at one
     # time than this share of the ones in use (0: all of them, as gsplat does). Each
     # one put there halves the one it is put beside.
@@ -435,7 +435,7 @@ def tidy(strategy, state, splats, optimizers, step: int, info, cfg: TrainConfig)
     have faded out (opacity 0.005 or less) beside ones that have not, and adds more.
     Two things are kept from it here.
 
-    It adds none while most of those there are go unused (`spare`).
+    It adds none while half of those there are go unused (`spare`).
 
     And it moves only so many at a time (`relocate_most`). One put beside another
     shares that one's opacity with it, so the scene looks the same, and from then on

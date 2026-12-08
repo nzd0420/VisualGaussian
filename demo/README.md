@@ -19,6 +19,8 @@ demo/
     render_walk.py     (the renderer render_walk.sh runs on the GPU machine)
     render_orbit.sh    a slow orbit around a finished reconstruction, optionally pushing in
     render_orbit.py    (the renderer render_orbit.sh runs on the GPU machine)
+    shots.py           shots of a scan and its training from a recorded run, drawn on this computer
+    shots.html, shots.js   (the page shots.py drives in a headless Chrome)
   edit/              cutting the final video
     make_text.py       caption sprites as PNGs
     make_music.py      the soundtrack, synthesised from scratch
@@ -58,7 +60,36 @@ level orbit around the scene that ends by flying inside it. `--stills 8` writes 
 images instead, for choosing the view; `--width 1080 --height 1920` gives a vertical video.
 
 Both wrappers read the GPU machine's address from `scripts/local.env`, like the rest of
-the project.
+the project. They copy files to it and run there over SSH, which the laptop backend of
+December 2026 does not offer.
+
+**2b. Shots drawn on this computer.** `shots.py` needs no access to the GPU machine beyond
+its HTTP address: it plays back a *recording* of a run (every frame the trainer streamed,
+kept as `.lspl` when the run was started with `"record": true`) in a headless Chrome, with
+the viewer's own renderer, one frame at a time from a camera the script moves, and encodes
+the frames as H.264.
+
+```bash
+python demo/render/shots.py scan-235837 --shots grow --stills 8    # a sheet of stills, to choose a view by
+python demo/render/shots.py scan-235837                            # all six shots, into demo/out/scan-235837/
+```
+
+The six shots are the ones a narrated walkthrough needed, all seen from the left camera
+as the head carried it, so that they sit beside a screen recording from the headset: the
+scan as its wearer saw it (the scan's own photos, with the markers of those taken before),
+the wearer looking on as the room goes dark and the first Gaussians appear, the scan's
+look around the room again while noise becomes the room, another stretch of it as the
+furniture sharpens, walking on out of the scanned room while the hallway and the kitchen
+come up out of fog, and walking past where photos were taken with the photos and the
+reconstruction in turn. The training is not in step with the walking: a shot goes through
+thousands of steps in the seconds the head took to turn (`grow` starts at the step the
+training had reached when the head was there and runs ahead from that). What it reads from `demo/renders/<scan>/`,
+and the requests that fetch each of those, are listed at the top of `shots.py`; the two
+recordings were made with `POST /scan/again` and `"train": {"record": true,
+"stream_every": 10}` (3,500 steps, `"speed": 0.01`) and `{"record": true, "stream_every":
+50}` (the whole walk). A second of video takes about three seconds to draw on an M3. It
+needs numpy, OpenCV, `playwright` (which drives the Chrome already installed) and
+`imageio-ffmpeg`.
 
 **3. The cut.** On a Mac, `make_text.py` draws the captions with the system fonts.
 `make_music.py` writes the soundtrack: 120 beats a minute, so a bar is two seconds and
