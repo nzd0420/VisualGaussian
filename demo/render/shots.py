@@ -3,6 +3,7 @@
 
     python demo/render/shots.py scan-235837 --shots scan,pipeline,form,sharpen,grow,toggle
     python demo/render/shots.py scan-235837 --shots grow --stills 8     # a sheet of 8 frames, to choose a view by
+    python demo/render/shots.py scan-013253 --cover 100,300,1000,3000 --at 30 --size 3000x2000   # a still, see below
 
 Each shot is written to demo/out/<scan>/<nn>-<name>.mp4. What a shot shows, where its
 camera goes and how the training step advances over it is its function below; the
@@ -23,6 +24,11 @@ All are seen from the left camera as the head carried it: the head's recorded pa
 training is not in step with the walking: a shot goes through thousands of steps in the
 seconds the head took to turn. `grow` starts in step, at the step the training had
 reached when the head was there, and runs ahead from that.
+
+--cover writes demo/out/<scan>/cover.png instead: one view, from where photo --at was
+taken (held level, turned --turn degrees to the left), cut into upright strips, each strip
+the training at one of the steps given and the widest, on the right, at its last step,
+with the steps written under them and --title over them. It needs only walk.lspl.
 
 It reads, in demo/renders/<scan>/ (not tracked):
 
@@ -52,7 +58,12 @@ parser.add_argument("--size", default="1920x1080")
 parser.add_argument("--fps", type=int, default=30)
 parser.add_argument("--stills", type=int, default=0, help="write a sheet of this many frames of each shot instead of a video")
 parser.add_argument("--at", default="", help="toggle: the photos to start from, by their place in the walk (e.g. 204,330); "
-                                             "grow: the moments to start at, in seconds after the scan began")
+                                             "grow: the moments to start at, in seconds after the scan began; "
+                                             "cover: the photo to stand at")
+parser.add_argument("--cover", default="", help="write cover.png instead of shots: one view at these steps and the last, in strips (e.g. 100,300,1000,3000)")
+parser.add_argument("--turn", type=float, default=0.0, help="cover: turn the view this many degrees to the left of the photo's")
+parser.add_argument("--tilt", type=float, default=0.0, help="cover: and this many degrees up from level")
+parser.add_argument("--title", default="Darkroom|From random blobs to a place you can stand in", help="cover: the name and the line under it, with | between")
 parser.add_argument("--window", action="store_true", help="show the browser's window (if it draws nothing without one)")
 args = parser.parse_args()
 WIDTH, HEIGHT = (int(v) for v in args.size.split("x"))
@@ -269,6 +280,66 @@ def shot_toggle(seconds=6.0, at=196, photos=8):
 SHOTS = {"scan": (1, shot_scan), "pipeline": (2, shot_pipeline), "form": (3, shot_form),
          "sharpen": (4, shot_sharpen), "grow": (5, shot_grow), "toggle": (6, shot_toggle)}
 
+# ------------------------------------------------------------------ the cover
+
+def cover_camera(at, turn, tilt):
+    """Where photo `at` was taken, facing the way it did, but level: its heading turned
+    `turn` degrees to the left and raised `tilt` degrees from the horizon."""
+    ahead = -matrix(Q[at])[:, 2]
+    heading = math.atan2(ahead[0], ahead[2]) + math.radians(turn)
+    rise = math.radians(tilt)
+    z = -np.array([math.sin(heading) * math.cos(rise), math.sin(rise), math.cos(heading) * math.cos(rise)])
+    x = unit(np.cross([0.0, 1.0, 0.0], z)); y = np.cross(z, x)
+    return camera(P[at], quat(np.stack([x, y, z], axis=1)), VFOV_OF_PHOTO)
+
+COVER_PAGE = """<!doctype html><meta charset="utf-8"><style>
+  html, body { margin: 0; background: #000; }
+  #cover { position: relative; width: 100vw; height: 100vh; overflow: hidden; color: #fff;
+           font-family: -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif; }
+  .strip { position: absolute; top: 0; bottom: 0; background-size: 100vw 100vh; background-repeat: no-repeat; }
+  .shade { position: absolute; inset: 0; background:
+           linear-gradient(to bottom, rgba(0,0,0,.55) 0%, rgba(0,0,0,0) 26%),
+           linear-gradient(to top, rgba(0,0,0,.82) 0%, rgba(0,0,0,.45) 12%, rgba(0,0,0,0) 30%); }
+  .rule { position: absolute; top: calc(3.4vh + 11.6vw); bottom: 0; width: .1vw; margin-left: -.05vw; background: rgba(255,255,255,.92); }
+  .step { position: absolute; bottom: 3.4vh; transform: translateX(-50%); text-align: center; text-shadow: 0 .1vw .6vw rgba(0,0,0,.7); }
+  .step small { display: block; font-size: .8vw; font-weight: 600; letter-spacing: .22em; color: #7cf3c6; margin-bottom: .5vw; }
+  .step b { font-size: 2.2vw; font-weight: 700; letter-spacing: .01em; }
+  .words { position: absolute; left: 3vw; top: 3.4vh; text-shadow: 0 .1vw .8vw rgba(0,0,0,.75); }
+  .name { font-size: 6.4vw; font-weight: 700; letter-spacing: -.025em; line-height: 1.08; }
+  .line { font-size: 2.1vw; font-weight: 600; letter-spacing: -.005em; margin-top: .4vw; }
+</style><div id="cover"></div><script>
+  window.lay = ({ pictures, steps, edges, name, line }) => {
+    const cover = document.getElementById("cover");
+    const add = (kind, style, inside = "") => { const e = document.createElement("div"); e.className = kind; Object.assign(e.style, style); e.innerHTML = inside; cover.appendChild(e); };
+    pictures.forEach((picture, i) => add("strip", { left: edges[i] * 100 + "vw", width: (edges[i + 1] - edges[i]) * 100 + "vw",
+                                                    backgroundImage: `url(${picture})`, backgroundPosition: `${-edges[i] * 100}vw 0` }));
+    add("shade", {});
+    edges.slice(1, -1).forEach(edge => add("rule", { left: edge * 100 + "vw" }));
+    steps.forEach((step, i) => add("step", { left: (edges[i] + edges[i + 1]) * 50 + "vw" }, `<small>STEP</small><b>${step.toLocaleString("en-US")}</b>`));
+    add("words", {}, `<div class="name">${name}</div><div class="line">${line}</div>`);
+  };
+</script>"""
+
+def write_cover(page, browser):
+    """One view at a few steps of the training and its last, side by side."""
+    steps = [int(v) for v in args.cover.split(",")]
+    view = cover_camera(int(float(args.at or 0)), args.turn, args.tilt)
+    pictures, drawn = [], []
+    for step in steps + [10 ** 9]:  # and the last frame of the recording
+        told = page.evaluate("frame => shots.draw(frame)", {"camera": view, "url": WALK, "step": step, "markers": {"shown": 0}})
+        pictures.append(page.evaluate("shots.picture('image/png')"))
+        drawn.append(told["step"])
+        print(f"cover: step {told['step']}, {told['gaussians']:,} Gaussians", flush=True)
+    narrow = 0.52 / len(steps)  # the last step has the right 48%
+    name, _, line = args.title.partition("|")
+    sheet = browser.new_page(viewport={"width": WIDTH, "height": HEIGHT}, device_scale_factor=1)
+    sheet.set_content(COVER_PAGE)
+    sheet.evaluate("told => lay(told)", {"pictures": pictures, "steps": drawn, "edges": [narrow * i for i in range(len(steps) + 1)] + [1.0],
+                                         "name": name, "line": line})
+    sheet.wait_for_timeout(300)
+    sheet.screenshot(path=str(OUT / "cover.png"))
+    print("cover written:", OUT / "cover.png", flush=True)
+
 # ------------------------------------------------------------------ drawing them
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -297,7 +368,9 @@ def main():
         print("drawn by:", page.evaluate("shots.gpu()"), flush=True)
         page.evaluate("([base, photos, lens, cards]) => shots.setPhotos(base, photos, lens, cards)",
                       [f"/demo/renders/{args.scan}/photos", PHOTOS, LENS, SCAN])
-        for name in args.shots.split(","):
+        if args.cover:
+            write_cover(page, browser)
+        for name in [] if args.cover else args.shots.split(","):
             number, make = SHOTS[name]
             places = [float(v) for v in args.at.split(",")] if name in ("toggle", "grow") and args.at else [None]
             for place in places:

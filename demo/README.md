@@ -72,7 +72,12 @@ the frames as H.264.
 ```bash
 python demo/render/shots.py scan-235837 --shots grow --stills 8    # a sheet of stills, to choose a view by
 python demo/render/shots.py scan-235837                            # all six shots, into demo/out/scan-235837/
+python demo/render/shots.py scan-013253 --cover 100,300,1000,3000 --at 36 --turn 24 --size 3000x2000
 ```
+
+The last line writes a still instead, `cover.png`: one view (from where photo 36 was taken,
+held level and turned 24 degrees to the left) cut into upright strips, each strip the
+training at one of those steps and the widest at its last, under the project's name.
 
 The six shots are the ones a narrated walkthrough needed, all seen from the left camera
 as the head carried it, so that they sit beside a screen recording from the headset: the
