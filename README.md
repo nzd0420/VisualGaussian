@@ -238,8 +238,7 @@ demo/                   how the demo footage was made: offline renders, shots, t
   recognisable, soft in the details. Learning the poses and the brightness is worth about
   0.6 dB of that; what the rest of the softness comes from has not been found.
 - **Drift.** A photo's pose and its picture disagree by 0.6 degrees between photos taken
-  seconds apart and by 1.2 between photos taken eight minutes apart. The trainer corrects
-  what it can; how far positions drift has not been measured.
+  seconds apart and by 1.2 between photos taken eight minutes apart.
 - **One session.** A scene stays on the room only while the app runs. After leaving and
   coming back, the headset's coordinates are new ones.
 - **Outdoors.** Scans have been made outdoors, but walking on and the learning of poses
