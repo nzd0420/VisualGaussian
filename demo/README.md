@@ -2,7 +2,7 @@
 
 Everything that exists only to make demo footage of Darkroom: offline renders of
 scanned scenes, and a scripted 30-second vertical cut. None of it is needed to run the
-project: that is `server/`, `viewer/` and `scripts/` at the top level.
+project: that is `app/`, `server/` and `scripts/` at the top level.
 
 The video itself, the clips it is cut from and the intermediate renders are large and are
 not in the repository. The folders they live in locally are listed below so that the

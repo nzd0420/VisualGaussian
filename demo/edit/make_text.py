@@ -93,7 +93,7 @@ def button(pressed: bool) -> Image.Image:
 
 SPRITES = {
     "title": head("Darkroom", 168, "Bold"),
-    "a_label": label("IMMERSE THE BAY 2026", bar=True),
+    "a_label": label("COMPUTER VISION PROJECT", bar=True),
     "b_label": label("FULLY WIRELESS", bar=True),
     "b_head": head("No app. No cable."),
     "c1_label": label("01  SCAN", bar=True),

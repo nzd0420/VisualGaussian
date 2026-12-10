@@ -1,0 +1,39 @@
+# API
+
+[English](api.md) | 简体中文
+
+训练服务器:
+
+| 路由 | 作用 |
+|---|---|
+| `GET /api/status` | 状态、步数、高斯数量、loss,以及每一帧的历史记录 |
+| `POST /api/start` | `{"scene": "...", "max_steps": 7000, "cap": 300000, "pace": false, "record": false}` |
+| `POST /api/views` | `{"scene": "...", "views": [...]}`:给正在进行的训练(以 `"grow": true` 启动)追加带位姿的照片 |
+| `POST /api/stop` | 停止当前训练 |
+| `POST /api/reset` | 停止并丢弃这次训练,观看端不再有内容可显示 |
+| `GET /api/runs` | 最近十次训练的结果:每次结束时的状态,存在录像旁边的 `summaries.jsonl` 里,重置之后仍然查得到 |
+| `GET /api/stream?id=V` | 观看端 `V` 的帧流;加 `&centres=box` 时,有盒子的训练按盒子发位置(见下) |
+| `POST /api/ack?id=V&run=R&seq=N` | 观看端 `V` 已画完第 `R` 次训练的第 `N` 帧 |
+| `GET /api/recordings`、`GET /api/recording/NAME` | 已完成的录像;下载其中一段(支持 `Range`) |
+
+`scripts/dev_proxy.py` 额外提供:
+
+| 路由 | 作用 |
+|---|---|
+| `POST /scan/frame?id=&side=&n=&t=&w=&h=` | 一次扫描中的一张照片(请求体是 JPEG) |
+| `POST /scan/finish?id=` | 头部位姿记录;随后开始转换、上传和训练(选项里 `"topup": true`:之后还会有照片) |
+| `POST /scan/path?id=` | 这次扫描训练期间:一段头部轨迹 `{"poses": [...]}`。此后用 `/scan/frame` 发来的照片由它得到位姿并加入训练;回复已加入多少张 |
+| `POST /scan/again?id=` | 用留下的数据把一次扫描重新训练一遍,训练期间补拍的照片也算上:全部照片从头训练(场景 `<id>-all`),或者带 `{"walk": true}` 按当时的经过重放,后来的每张照片在它拍摄的时刻加入(`<id>-walk`)。可带 `"steps"`、`"cap"`、`"speed"`、`"later_latency_ms"`(补拍照片另用一个时间差)和 `"train"`(原样交给训练服务器的选项) |
+| `GET /scan/photos?id=` | 左相机每张照片和它得到的位姿;`&latency_ms=` 换一个时间差试 |
+| `GET /scan/status`、`POST /scan/reset` | 这次扫描进行到哪一步;放弃它 |
+| `GET /recordings/NAME.lspl` | 本地录像,用于回放 |
+| `POST /mirror/frame` | 头显画面的一帧 JPEG;回复是否有人在看 |
+| `GET /mirror/stream`, `GET /mirror/status` | 头显画面的 MJPEG 流;帧计数(请求它即算作在看) |
+| `GET /mirror/lens?w=&h=` | 左侧透视相机在头上的位置和视场角 |
+| `POST /login` | 设了访问令牌时:登录页的表单(`token=`),写入 Cookie |
+
+设了 `ACCESS_TOKEN` 后,其余所有路由对不带令牌的请求一律回 401。
+
+帧流和录像文件都是一串消息:四个字节 `LSPL`,小端 u32 的头部长度,JSON 头部,然后是 `bytes` 字节的数据。数据解压后是 16 列、每列 `gaussians` 个字节;把它们逐字节加到上一帧对应的行上(模 256),就得到新的一帧。`"pace": true` 会让训练等待观看端,保证每 20 步都实时显示,代价是训练时间大约变成三倍。
+
+高斯的位置是三个 16 位浮点数,精度是到原点距离的两千分之一:5 米处 3 毫米,30 米处 15 毫米。会补拍照片的训练,人走多远场景就有多大,所以对提出要求的观看端(`centres=box`,app 就是这样),帧的头部带 `"centres": [x, y, z, step]`,每个位置改成三个 16 位无符号整数:角点 + step × 整数。盒子是绝大多数高斯所在范围的两倍大,高斯靠近盒子边缘之前一直不换,所以每个位置的精度都是盒子边长的 65536 分之一,50 米的场景不到 1 毫米。没提要求的观看端和录像,仍然是浮点数。

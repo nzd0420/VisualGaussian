@@ -2,7 +2,7 @@
 """Run everything on this computer: the training server on its own GPU, and the viewer.
 
 For when there is no separate GPU machine. Start it with the Python environment that has
-torch and gsplat (see "Run it on one computer" in the README):
+torch and gsplat (see "Run it" in the README):
 
     python scripts/run_local.py     # viewer on https://<this computer>:8090, training on :8765
 

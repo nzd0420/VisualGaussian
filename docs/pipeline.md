@@ -3,7 +3,9 @@
 English | [简体中文](pipeline.zh-CN.md)
 
 How a scan becomes a reconstruction that forms around the person who made it. The numbers
-come from the code and from the "Measured" section of the README.
+come from the code and from the "Measured" section of [web-viewer.md](web-viewer.md).
+It follows a scan made in the web page the project began with; the native app sends the
+server the same things, and from the second stage on the path is the same.
 
 ## Overview
 

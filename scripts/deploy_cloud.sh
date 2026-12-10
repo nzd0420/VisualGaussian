@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copy the project to a cloud GPU instance and (re)start both servers there, open to the
-# internet through the provider's gateway (see "On a cloud GPU instance" in the README).
+# internet through the provider's gateway (see "On a cloud GPU instance" in docs/deployment.md).
 #
 #   scripts/deploy_cloud.sh
 #

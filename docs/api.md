@@ -1,0 +1,50 @@
+# API
+
+English | [简体中文](api.zh-CN.md)
+
+Training server:
+
+| Route | What it does |
+|---|---|
+| `GET /api/status` | State, step, Gaussian count, loss, and per-frame history |
+| `POST /api/start` | `{"scene": "...", "max_steps": 7000, "cap": 300000, "pace": false, "record": false}` |
+| `POST /api/views` | `{"scene": "...", "views": [...]}`: more photos, with their poses, for the run in progress (started with `"grow": true`) |
+| `POST /api/stop` | Stop the current run |
+| `POST /api/reset` | Stop, and drop the run so viewers have nothing left to show |
+| `GET /api/runs` | What the last ten runs came to: the status of each as it ended, kept in `summaries.jsonl` beside the recordings, so that a reset leaves something to read |
+| `GET /api/stream?id=V` | Frame stream for viewer `V`; with `&centres=box`, positions in a box where the run has one (below) |
+| `POST /api/ack?id=V&run=R&seq=N` | Viewer `V` has drawn frame `N` of run `R` |
+| `GET /api/recordings`, `GET /api/recording/NAME` | Finished recordings; download one (supports `Range`) |
+
+`scripts/dev_proxy.py`, in addition:
+
+| Route | What it does |
+|---|---|
+| `POST /scan/frame?id=&side=&n=&t=&w=&h=` | One photo of a scan (JPEG body) |
+| `POST /scan/finish?id=` | The head pose history; starts conversion, upload and training (`"topup": true` in its options: more photos may follow) |
+| `POST /scan/path?id=` | While that scan trains: a piece of the head's path, `{"poses": [...]}`. Photos sent since with `/scan/frame` get their poses from it and join the run; answers how many have |
+| `POST /scan/again?id=` | Train a scan again from what was kept of it, the photos added while it trained included: all from the start (scene `<id>-all`), or with `{"walk": true}` as it happened, each later photo at the moment it was taken (`<id>-walk`). `"steps"`, `"cap"`, `"speed"`, `"later_latency_ms"` (another latency for the photos added) and `"train"` (options for the training server, as they are) |
+| `GET /scan/photos?id=` | Each left-camera photo with the pose it was given; `&latency_ms=` tries another latency |
+| `GET /scan/status`, `POST /scan/reset` | Where the scan is in that pipeline; forget it |
+| `GET /recordings/NAME.lspl` | A local recording, for playback |
+| `POST /mirror/frame` | One JPEG of the headset's view; answers whether anyone is watching |
+| `GET /mirror/stream`, `GET /mirror/status` | The headset's view as MJPEG; the frame count (asking it counts as watching) |
+| `GET /mirror/lens?w=&h=` | Where the left passthrough camera is on the head, and its field of view |
+| `POST /login` | With an access token set: the login page's form (`token=`); sets the cookie |
+
+With `ACCESS_TOKEN` set, every other route answers 401 to a request without the token.
+
+A stream, and a recording file, is a sequence of messages: the bytes `LSPL`, a
+little-endian u32 header length, a JSON header, then `bytes` of payload. A payload holds
+16 columns of `gaussians` bytes each, deflated; adding them (mod 256) to the previous
+frame's rows gives the new frame. `"pace": true` makes training wait for the viewer so
+that every 20th step is shown live, at the cost of a run about three times longer.
+
+A Gaussian's position is three 16-bit floats, which are exact to one part in two thousand
+of the distance from the origin: 3 mm at 5 m, 15 mm at 30 m. A run that takes more photos
+goes as far as its wearer walks, so for a viewer that asks (`centres=box`, as the app
+does) its frames carry `"centres": [x, y, z, step]` in the header, and each position is
+three unsigned 16-bit whole numbers instead: corner + step × them. The box is twice the
+size of where nearly all the Gaussians are, and is kept until they come near its edge, so
+every position is exact to the box's size over 65536, under a millimetre for 50 m. A
+viewer that does not ask, and a recording, get floats as before.

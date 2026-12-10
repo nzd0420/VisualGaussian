@@ -2,7 +2,7 @@
 
 [English](pipeline.md) | 简体中文
 
-数字来自仓库代码和 README 的 "Measured" 一节。
+数字来自仓库代码和 [web-viewer.zh-CN.md](web-viewer.zh-CN.md) 的"实测数据"一节。这里跟的是项目最初的网页版里的一次扫描;原生 app 发给服务器的是同样的东西,从第二个环节起流程相同。
 
 ## 总体结构
 

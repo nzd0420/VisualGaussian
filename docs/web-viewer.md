@@ -1,0 +1,242 @@
+# The web viewer
+
+English | [简体中文](web-viewer.zh-CN.md)
+
+Darkroom began as one web page. The Quest's browser scanned the room inside a WebXR
+session and showed the reconstruction there, with no app to install and no cable. On the
+headset the native app in `app/` has taken its place ([headset-app.md](headset-app.md)),
+and the page has not been run in a headset since. It is still in `viewer/`, and what it
+was built on is what the app talks to: `scripts/dev_proxy.py` receives a scan and turns
+it into a training scene, `server/live_server.py` trains it and streams the Gaussians.
+This is how the page works and how it was run.
+
+## How it works
+
+```text
+Quest browser (WebXR page)  ──►  a computer: scripts/dev_proxy.py  ──SSH──►  GPU machine: server/live_server.py
+  scans, shows the result        builds the training scene,                 trains with gsplat,
+                                 forwards /api                              streams the Gaussians
+```
+
+**Scanning.** Inside the AR session the page reads both passthrough cameras with
+`getUserMedia` (1728×1728, 30 frames per second) and takes a photo with each of them
+every half second or so. Every AR frame it also records the head pose, about 90 times a
+second. Photos are skipped while the head turns fast or while tracking is paused.
+
+**From photos to a training scene, without COLMAP.** `scripts/webxr_scan.py` gives each
+photo its camera pose: the head pose interpolated to the photo's timestamp, combined with
+that camera's lens position and intrinsics, which the headset itself reports
+(`scripts/quest_cameras.json`). The result is written as a COLMAP workspace and uploaded.
+No structure-from-motion step runs at any point.
+
+**In place, with nothing to line up.** The poses come from the same AR session that later
+displays the result, so the trained Gaussians are already in the viewer's coordinates.
+They appear where the real things are, at real size.
+
+**Training.** `server/live_server.py` runs a compact [gsplat](https://github.com/nerfstudio-project/gsplat)
+training loop. The MCMC densification strategy keeps the number of Gaussians under a cap
+(300,000 by default), which is what a standalone headset can render.
+
+**Streaming.** Every 20 steps the server packs all Gaussians on the GPU into the
+16-byte-per-Gaussian layout that the [Spark](https://sparkjs.dev/) renderer uses
+internally, so the viewer uploads it without parsing. What goes over the wire is the
+difference from the previous frame, column by column and deflated: about a third of the
+raw size.
+
+**Staying live on a slow link.** The viewer acknowledges each frame it has drawn. The
+server lets about one second of frames be in flight and adapts that window to the link,
+so a slow connection shows fewer, newer frames instead of falling behind the training.
+
+[pipeline.md](pipeline.md) goes through each stage in detail.
+
+## In the headset
+
+| Control | What it does |
+|---|---|
+| Trigger | Start a scan; pull again to finish and train |
+| B / Y | Switch between the real room and the reconstruction, with a fade through black |
+| A / X | Switch between room scale and a table-top hologram |
+| Thumbstick press | Reset: stop training, clear everything, ready for a new scan |
+| Grip | Move the hologram, or slide a room-scale scene that needs lining up by hand |
+| Both grips | Resize the hologram, or turn that scene |
+
+A scene scanned in the current AR session is already where the real room is, so the
+grips do not move it: it cannot be knocked out of line by accident.
+
+While scanning, a readout in front of the eyes counts the photos and small markers show
+where each one was taken. When the first frame of the reconstruction arrives the real
+room is hidden, and from then on the two are never shown on top of each other. The room
+is hidden by a black sphere around the viewer, because three.js always clears to
+transparent in an AR session.
+
+The same page works in a desktop browser: orbit with the mouse, or follow the path that
+was walked during the scan in first person.
+
+To watch what the headset shows from the computer, open `http://localhost:8090/mirror.html`
+there (or follow "headset view" on the page). While it is open, the headset draws the
+scene from where its left passthrough camera is, over that camera's picture, and sends it
+about 8 times a second as a 512-pixel JPEG. The two line up as they do in the headset:
+the real room where it is visible, the reconstruction where it is shown. With no mirror
+page open the headset draws and sends nothing extra.
+
+## Measured
+
+Training on an RTX 3080 Ti. The GPU machine was on another continent, on a link of roughly
+1.2 MB/s.
+
+| | |
+|---|---|
+| Scan | 75 s of walking gives about 105 photos; 2 lacked a head pose |
+| From finishing a scan to the first Gaussians | roughly half a minute, mostly upload (not timed precisely) |
+| Training speed | 50 to 100 steps per second, depending on the Gaussian count |
+| A scan of 138 photos, 15,000 steps | 26.1 dB PSNR on views held out from training |
+| A walked room scan (about 4.7 × 2.5 m) | 23.6 dB after 10,000 steps; 18.9 dB after 1,500 |
+| Frame size on the wire | 30–43% of the raw frame |
+| Live updates, first 1000 steps | 5 per second (every 20 steps) |
+| Live updates, later | 1.5–2 per second, limited by the link |
+
+The delay between a photo's timestamp and the head pose it belongs to was measured with
+`scripts/calibrate_scan.py`: held-out PSNR is flat for an offset of 0 to 30 ms and falls
+beyond that (17.8 dB at 60 ms, 16.9 dB at 120 ms, against 18.9 dB at 0).
+
+## Run it
+
+Three machines are involved: the headset, a computer next to you, and a machine with an
+NVIDIA GPU that the computer can reach over SSH.
+
+**On the GPU machine**, make a project folder that contains
+
+- `activate.sh`, a script that activates a Python environment with PyTorch, gsplat 1.5
+  and `fused-ssim`;
+- `gsplat/examples`, gsplat's examples folder (for its COLMAP parser).
+
+**On the computer**, say where that is:
+
+```bash
+cp scripts/local.env.example scripts/local.env     # then set GPU_HOST and GPU_DIR in it
+```
+
+`scripts/local.env` is not tracked. Then, in three terminals:
+
+```bash
+scripts/deploy.sh                # copy server/ to the GPU machine and start it
+```
+
+```bash
+scripts/tunnel.sh                # local port 8765 -> the training server
+```
+
+```bash
+python3 scripts/dev_proxy.py     # the viewer, on http://localhost:8090
+```
+
+**The headset** needs the page from a secure origin. Either connect it by USB, with
+developer mode on:
+
+```bash
+adb reverse tcp:8090 tcp:8090
+```
+
+and open `http://localhost:8090` in the Quest browser, or run it untethered through a
+public HTTPS tunnel:
+
+```bash
+cloudflared tunnel --url http://localhost:8090
+```
+
+and open the address it prints. Anyone who has that address can use the page, so close
+the tunnel when you are done. On the page press **Enable scanning** and allow the camera,
+then **Enter AR**.
+
+The page asks for an `unbounded` reference space: the headset asks for no boundary and
+keeps tracking however far you walk, so there is nothing to set up. A browser without it
+gets `local-floor`, and then the boundary applies: set it to room scale and draw it
+generously, because stepping outside pauses the AR session, and the photos taken during
+the pause have no head pose.
+
+`scripts/quest_cameras.json` holds the lens calibration of our headset. To read another
+one's:
+
+```bash
+adb shell dumpsys media.camera
+```
+
+and copy `android.lens.intrinsicCalibration`, `poseTranslation` and `poseRotation` of
+cameras 50 and 51 into it, with `width` and `height` set to the size those intrinsics
+are for (`android.sensor.info.preCorrectionActiveArraySize`). A browser stream of another
+aspect ratio, such as 4:3 from a square sensor, is taken to be its centre crop.
+
+### On one computer
+
+With an NVIDIA GPU in the computer itself, there is no GPU machine, SSH or tunnel: the
+training server runs next to the viewer, and scans are trained from `scenes/` without an
+upload. Tested on Windows 11 with an RTX 4060 Laptop GPU (8 GB). gsplat has prebuilt
+Windows wheels for Python 3.10 and PyTorch 2.4, so nothing is compiled:
+
+```bash
+conda create -n darkroom python=3.10
+conda activate darkroom
+pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cu124
+pip install https://github.com/nerfstudio-project/gsplat/releases/download/v1.5.3/gsplat-1.5.3%2Bpt24cu124-cp310-cp310-win_amd64.whl
+pip install "numpy<2" opencv-python scikit-learn imageio tqdm pillow git+https://github.com/rmbrualla/pycolmap@cc7ea4b7301720ac29287dbe450952511b32125e
+git clone --depth 1 --branch v1.5.3 https://github.com/nerfstudio-project/gsplat.git third_party/gsplat
+```
+
+`fused-ssim` is optional: without it the server uses the same SSIM written in PyTorch.
+Also `pip install cryptography`, for the certificate below. Then start both servers with
+
+```bash
+python scripts/run_local.py      # prints https://<this computer's address>:8090
+```
+
+The page is served over HTTPS on the local network with a self-signed certificate, made
+on the first run and kept in `certs/`. With the headset on the same Wi-Fi, open the
+printed address in the Quest browser, go past the warning about the certificate once
+(Advanced, then proceed), and it is a secure page: WebXR and the passthrough cameras work
+with no cable. Windows asks whether Python may accept connections; allow it. Anyone on
+the same network can open the page too, including the photos of a scan.
+`python scripts/run_local.py --usb` serves plain `http://localhost:8090` instead, for
+`adb reverse tcp:8090 tcp:8090` over a cable.
+
+### Other ways to get a scene
+
+Any undistorted COLMAP workspace (`images/` and `sparse/`) can be trained and watched:
+put it in the `scenes` folder on the GPU machine, or name it in `EXTRA_SCENES`. Scenes
+that were not scanned in the session are shown as a table-top hologram, or at room scale
+and lined up by hand.
+
+A scene can also be recorded with [OpenQuestCapture](https://github.com/samuelm2/OpenQuestCapture)
+on a Quest 3 or 3S and converted on a computer with Python, `numpy` and `opencv-python`:
+
+```bash
+scripts/pull_capture.sh                                   # newest recording -> captures/
+```
+
+```bash
+python scripts/quest_to_colmap.py captures/20261114_153012 --check
+```
+
+The converter takes poses from the headset's tracking and starting points from its depth
+maps, with no COLMAP run. At the end it compares the colour that the left and the right
+camera see at the same 3D points; `--check` also draws the points onto a few frames.
+
+### Recording and replay
+
+Tick "Record each run and replay it when it finishes" on the page. The run is then
+recorded on the GPU machine with all of its frames, copied to `recordings/` in the
+background, and replayed from there at 15 frames per second. A replay needs no GPU
+machine, so it works as an offline fallback. A 3000-step recording is 70 to 120 MB.
+
+## Limitations
+
+- **Depth is not used.** Reading the headset's depth sensor during a scan, to show a live
+  point cloud and to seed training, is written but switched off (`?depth` in the address
+  turns it on): asking for depth sensing kept the AR session from starting on our
+  headset. Training starts from random points along the view rays instead.
+- **Quality.** Scans reach 23 to 26 dB: recognisable, text readable up close, soft in the
+  details. Head poses are used as tracked, with no refinement.
+- **Distance to the GPU.** Ours was on another continent. Photos took most of a minute to
+  reach it, and late in training only one or two frames a second came back.
+- **One session.** A scan lines up by itself only within the AR session it was made in.
+  After leaving and re-entering AR it has to be lined up by hand.
+- It has been run on one Quest 3S and one Quest 3.

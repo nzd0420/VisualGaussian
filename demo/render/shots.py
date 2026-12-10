@@ -41,7 +41,7 @@ It reads, in demo/renders/<scan>/ (not tracked):
     walk.json     GET /api/status when that run was done (how many photos it had at which step)
 
 The recordings are GET /api/recording/<name> of runs started with "record": true (see
-README.md, "Train a scan again"). Needs numpy, opencv, playwright (it drives the Chrome
+POST /scan/again in docs/api.md). Needs numpy, opencv, playwright (it drives the Chrome
 installed on this computer) and imageio-ffmpeg.
 """
 import argparse, base64, functools, http.server, json, math, subprocess, sys, threading
