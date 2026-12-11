@@ -528,14 +528,11 @@ class Scans:
 
     def add_frame(self, scan_id: str, side: str, n: int, t: float, width: int, height: int,
                   jpeg: bytes, intrinsics: dict | None = None, head: list | None = None):
+        # Everything about the photo is checked before anything of it is written: one
+        # that is refused leaves no file, so the same photo sent again, corrected, is
+        # not taken for one that was already received.
         if side not in ("left", "right"):
             raise ValueError("bad side")
-        scan_dir = self._dir(scan_id)
-        (scan_dir / "frames").mkdir(parents=True, exist_ok=True)
-        path = scan_dir / "frames" / f"{side}_{n:04d}.jpg"
-        if path.exists():
-            raise ValueError(f"photo {path.name} was already received")
-        path.write_bytes(jpeg)
         record = {"side": side, "n": n, "t": t, "width": width, "height": height,
                   **(intrinsics or {})}
         if head is not None:
@@ -544,9 +541,21 @@ class Scans:
             if len(head) != 7 or not all(math.isfinite(value) for value in head):
                 raise ValueError("bad head pose")
             record["head"] = head
+        scan_dir = self._dir(scan_id)
+        (scan_dir / "frames").mkdir(parents=True, exist_ok=True)
+        path = scan_dir / "frames" / f"{side}_{n:04d}.jpg"
         with self.lock:
-            with open(scan_dir / "frames.jsonl", "a") as f:
-                f.write(json.dumps(record) + "\n")
+            # The picture and its line in frames.jsonl are written as one: a picture
+            # without a line would be a photo nothing knows of and none can replace.
+            if path.exists():
+                raise ValueError(f"photo {path.name} was already received")
+            try:
+                path.write_bytes(jpeg)
+                with open(scan_dir / "frames.jsonl", "a") as f:
+                    f.write(json.dumps(record) + "\n")
+            except OSError:
+                path.unlink(missing_ok=True)
+                raise
             topup = self.topup
             if topup is not None and topup.scan_id == scan_dir.name:
                 # A photo for the scan that is training: it waits for its piece of the path.

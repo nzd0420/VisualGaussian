@@ -372,9 +372,24 @@ def topup(folder: Path):
         for side in ("left", "right"):
             scans.add_frame(scan_id, side, n, n * 450.0, 1280, 960, f"{side} {n}".encode(), intrinsics[side])
 
+    frames = webxr_scan.CAPTURES / scan_id / "frames"
+    for head in ([0.0] * 6, [0.0, 1.5, 0.0, 0.0, 0.0, float("nan"), 1.0]):
+        try:
+            scans.add_frame(scan_id, "left", 0, 0.0, 1280, 960, b"left 0", intrinsics["left"], head)
+            check(False, "a photo with a bad head pose is refused")
+        except ValueError:
+            pass
+    check(not (frames / "left_0000.jpg").exists() and not (frames.parent / "frames.jsonl").exists()
+          and scans.report() == {"state": "idle"}, "a refused photo leaves nothing behind")
     for n in range(10):
-        send(n)
+        send(n)  # with it the photo that was refused, now as it should be
     check(scans.report() == {"id": scan_id, "state": "receiving", "frames": 20}, "a scan's photos are counted")
+    check((frames / "left_0000.jpg").read_bytes() == b"left 0", "the refused photo, sent again, is taken")
+    try:
+        scans.add_frame(scan_id, "left", 0, 0.0, 1280, 960, b"again", intrinsics["left"])
+        check(False, "a photo sent twice is refused the second time")
+    except ValueError:
+        check((frames / "left_0000.jpg").read_bytes() == b"left 0", "a photo sent twice is kept as it first came")
     scans.finish(scan_id, path_rows(-200.0, 10 * 450.0), {"steps": 3000, "topup": True})
     deadline = time.time() + 20
     while scans.status.get("state") not in ("training", "error") and time.time() < deadline:
