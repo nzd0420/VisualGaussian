@@ -126,7 +126,8 @@ class Lens:
             self.cx = (calibration["cx"] - crop_x) * scale
             self.cy = (calibration["cy"] - crop_y) * scale
         t, r = calibration["translation"], calibration["rotation"]
-        # Android lens pose -> a Unity camera in the head frame (see quest_to_colmap.py).
+        # Reuses the lens-pose conversion in quest_to_colmap.py, adapted from
+        # quest-3d-reconstruction under MIT. See THIRD_PARTY_NOTICES.md.
         self.t_head = np.array([t[0], t[1], -t[2]])
         self.R_head = quat_to_matrix((-r[0], -r[1], r[2], r[3])).T @ np.diag([1.0, -1.0, -1.0])
 

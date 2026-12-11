@@ -255,10 +255,10 @@ demo/                   how the demo footage was made: offline renders, shots, t
 - [three.js](https://threejs.org/)
 - [OpenQuestCapture](https://github.com/samuelm2/OpenQuestCapture), whose recordings and lens-pose convention the first working pipeline was built on
 
-All code in this repository was written for this project. Early tests used a gsplat
-installation that already existed on a GPU machine and three test scenes shot with a
-phone; neither is in the repository.
+Early tests used a gsplat installation that already existed on a GPU machine and three
+test scenes shot with a phone; neither is in the repository.
 
 ## Third-party code
 
-The three.js r180 and Spark 2.4.0 bundled in `viewer/vendor/` keep their own MIT licenses.
+See [third-party notices](THIRD_PARTY_NOTICES.md) for the licenses and copyright notices
+for the browser bundles, their embedded dependencies, and adapted source code.

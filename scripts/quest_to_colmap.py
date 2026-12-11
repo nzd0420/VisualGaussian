@@ -152,8 +152,8 @@ def load_camera(rec: Path, side: str) -> Camera:
         print(f"[{side}] note: the camera reports lens distortion {ch['distortion']}; "
               "frames are used as already rectified, as OpenQuestCapture's own exporter does")
 
-    # Lens pose relative to the head, converted from Android's convention to a Unity
-    # camera (x right, y up, z forward). Same steps as quest-3d-reconstruction.
+    # Lens-pose conversion adapted from quest-3d-reconstruction (Copyright (c) 2025
+    # t-34400, MIT). See THIRD_PARTY_NOTICES.md. Output axes are x right, y up, z forward.
     pose = ch.get("pose", {})
     t = list(pose.get("translation", []))
     t_head = np.array([t[0], t[1], -t[2]], dtype=np.float64) if len(t) >= 3 else np.zeros(3)

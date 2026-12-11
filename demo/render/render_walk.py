@@ -1,4 +1,7 @@
 #!/usr/bin/env python
+# Training loop adapted from gsplat 1.5.3 (Copyright 2025 Nerfstudio Team, Apache-2.0)
+# for replay and video rendering. See THIRD_PARTY_NOTICES.md.
+
 """Render first-person videos of a scan along the path it was walked.
 
     python render_walk.py --scene-dir scenes/scan-164255 --path path.json \\

@@ -189,8 +189,8 @@ demo/                   演示素材是怎么做的:离线渲染、镜头、剪�
 - [three.js](https://threejs.org/)
 - [OpenQuestCapture](https://github.com/samuelm2/OpenQuestCapture):第一条跑通的流程就建立在它的录制数据和镜头位姿约定之上
 
-本仓库中的全部代码都是为这个项目编写的。早期测试用到了一台 GPU 机器上已有的 gsplat 安装和三个用手机拍摄的测试场景,两者都不在本仓库中。
+早期测试用到了一台 GPU 机器上已有的 gsplat 安装和三个用手机拍摄的测试场景,两者都不在本仓库中。
 
 ## 第三方代码
 
-`viewer/vendor/` 中打包的 three.js r180 和 Spark 2.4.0 保留各自的 MIT 许可证。
+[第三方声明](THIRD_PARTY_NOTICES.md)列出了随浏览器客户端分发的库、打包依赖和改编代码的许可证及版权声明。

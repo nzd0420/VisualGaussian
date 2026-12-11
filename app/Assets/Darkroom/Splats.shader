@@ -2,9 +2,9 @@
 // (Spark's PackedSplats layout, see pack_frame in server/live_server.py): one camera-facing
 // quad per Gaussian, back to front, in the order the CPU sort gives.
 //
-// The projection follows Spark's splat vertex shader (viewer/vendor/spark.module.js), so
-// the picture matches the web viewer: 0.3 px of blur with the opacity lowered to keep the
-// same total, quads cut off at sqrt(5) standard deviations.
+// Projection adapted from Spark 2.4.0, Copyright (c) 2025 WORLD LABS TECHNOLOGIES, INC.
+// See THIRD_PARTY_NOTICES.md for the MIT license. The projection matches the WebXR viewer
+// with 0.3 px of blur, opacity adjusted to preserve energy, and a sqrt(5) cutoff.
 //
 // It is drawn once for each eye onto a picture of the Gaussians alone (SplatLayer.cs), so
 // the eye and the picture's size are given to it and it uses none of Unity's own.

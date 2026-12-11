@@ -11,6 +11,10 @@ when it is installed.
 """
 from __future__ import annotations
 
+# Gaussian initialization, training, and MCMC routines adapted from gsplat 1.5.3
+# (Copyright 2025 Nerfstudio Team, Apache-2.0) for streaming and incremental training.
+# See THIRD_PARTY_NOTICES.md.
+
 import argparse
 import json
 import math
@@ -639,6 +643,7 @@ def frame_box(means: torch.Tensor, box: list | None) -> list:
 
 @torch.no_grad()
 def pack_frame(splats, min_alpha: float = 0.02, box: list | None = None) -> tuple[bytes, int, bytes | None]:
+    # Format implementation adapted from Spark 2.4.0, MIT. See THIRD_PARTY_NOTICES.md.
     """Encode the Gaussians in Spark's PackedSplats layout: 16 bytes each, ready to upload.
 
     Per Gaussian, little-endian: rgba (4 x u8), centre (3 x float16), rotation axis as
