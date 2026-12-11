@@ -624,6 +624,15 @@ namespace Darkroom
             }
             Vector3 p = Room.Point(position);
             Quaternion q = Room.Rotation(rotation);
+            if (!(float.IsFinite(p.x) && float.IsFinite(p.y) && float.IsFinite(p.z) && float.IsFinite(q.x)
+                && float.IsFinite(q.y) && float.IsFinite(q.z) && float.IsFinite(q.w)))
+            {
+                // Not a pose: the server would refuse the photo for it. Sent without, the
+                // photo gets its pose from the path as any photo without a head does.
+                headGiven--;
+                headMissed++;
+                return null;
+            }
             return string.Format(CultureInfo.InvariantCulture, "{0:F4},{1:F4},{2:F4},{3:F6},{4:F6},{5:F6},{6:F6}",
                 p.x, p.y, -p.z, -q.x, -q.y, q.z, q.w);
         }
@@ -886,6 +895,15 @@ namespace Darkroom
             return 50.0;
         }
 
+        /// <summary>A photo's request without the head it was to bring.</summary>
+        static string WithoutHead(string query)
+        {
+            int from = query.IndexOf("&head=", StringComparison.Ordinal);
+            if (from < 0) return query;
+            int to = query.IndexOf('&', from + 1);
+            return to < 0 ? query.Substring(0, from) : query.Remove(from, to - from);
+        }
+
         void Send()
         {
             while (encoded.TryDequeue(out var photo))
@@ -901,8 +919,29 @@ namespace Darkroom
             {
                 var (request, photo) = sending[i];
                 if (!request.isDone) continue;
-                // 400 is the server saying it has this photo already: an earlier try arrived.
-                if (request.result == UnityWebRequest.Result.Success || request.responseCode == 400)
+                // A 400 is the server refusing the photo, and its words say why. "already
+                // received": an earlier try arrived, and the photo is there. Anything else:
+                // the photo is not there, and sent again as it is would be refused again.
+                string said = request.responseCode == 400 && request.downloadHandler != null
+                    ? request.downloadHandler.text ?? "" : "";
+                bool refused = request.responseCode == 400
+                    && said.IndexOf("already received", StringComparison.Ordinal) < 0;
+                if (refused && photo.query.Contains("&head="))
+                {
+                    // The one thing a photo need not bring is the head at its moment: it
+                    // goes again without, and its pose is found on the path. Not counted
+                    // as a try, and no waiting: the link is up, the server answered.
+                    Debug.LogWarning($"[darkroom] the server refused a photo ({said.Trim()}): sending it again without its head");
+                    photo.query = WithoutHead(photo.query);
+                    photo.tries = 0;
+                    waiting.Enqueue(photo);
+                }
+                else if (refused)
+                {
+                    if (!photo.more) Lost++;
+                    Debug.LogWarning($"[darkroom] the server refused a photo, which is not sent again: {said.Trim()}");
+                }
+                else if (request.result == UnityWebRequest.Result.Success || request.responseCode == 400)
                 {
                     if (Note.StartsWith("the server cannot", StringComparison.Ordinal)) Note = "";
                     if (photo.more)

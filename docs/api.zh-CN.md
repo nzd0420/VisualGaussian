@@ -20,7 +20,7 @@
 
 | 路由 | 作用 |
 |---|---|
-| `POST /scan/frame?id=&side=&n=&t=&w=&h=` | 一次扫描中的一张照片(请求体是 JPEG) |
+| `POST /scan/frame?id=&side=&n=&t=&w=&h=` | 一次扫描中的一张照片(请求体是 JPEG)。可选:`fx`、`fy`、`cx`、`cy`,相机对这张照片的内参;`head`,拍摄那一刻的头部位姿 `px,py,pz,qx,qy,qz,qw`。被拒绝的照片得到 400,正文是原因,服务器不留下它的任何东西:`already received` 表示这张照片在之前的一次尝试里已经收到;其他原因的,改正后可以重发 |
 | `POST /scan/finish?id=` | 头部位姿记录;随后开始转换、上传和训练(选项里 `"topup": true`:之后还会有照片) |
 | `POST /scan/path?id=` | 这次扫描训练期间:一段头部轨迹 `{"poses": [...]}`。此后用 `/scan/frame` 发来的照片由它得到位姿并加入训练;回复已加入多少张 |
 | `POST /scan/again?id=` | 用留下的数据把一次扫描重新训练一遍,训练期间补拍的照片也算上:全部照片从头训练(场景 `<id>-all`),或者带 `{"walk": true}` 按当时的经过重放,后来的每张照片在它拍摄的时刻加入(`<id>-walk`)。可带 `"steps"`、`"cap"`、`"speed"`、`"later_latency_ms"`(补拍照片另用一个时间差)和 `"train"`(原样交给训练服务器的选项) |

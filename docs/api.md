@@ -20,7 +20,7 @@ Training server:
 
 | Route | What it does |
 |---|---|
-| `POST /scan/frame?id=&side=&n=&t=&w=&h=` | One photo of a scan (JPEG body) |
+| `POST /scan/frame?id=&side=&n=&t=&w=&h=` | One photo of a scan (JPEG body). Optional: `fx`, `fy`, `cx`, `cy`, the camera's intrinsics for this picture, and `head`, the head at the photo's moment as `px,py,pz,qx,qy,qz,qw`. A photo that is refused gets 400 with the reason as text, and nothing of it is kept: `already received` means the server has this photo from an earlier try; with any other reason it can be sent again, corrected |
 | `POST /scan/finish?id=` | The head pose history; starts conversion, upload and training (`"topup": true` in its options: more photos may follow) |
 | `POST /scan/path?id=` | While that scan trains: a piece of the head's path, `{"poses": [...]}`. Photos sent since with `/scan/frame` get their poses from it and join the run; answers how many have |
 | `POST /scan/again?id=` | Train a scan again from what was kept of it, the photos added while it trained included: all from the start (scene `<id>-all`), or with `{"walk": true}` as it happened, each later photo at the moment it was taken (`<id>-walk`). `"steps"`, `"cap"`, `"speed"`, `"later_latency_ms"` (another latency for the photos added) and `"train"` (options for the training server, as they are) |
