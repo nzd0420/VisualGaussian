@@ -167,8 +167,8 @@ class Drift:
     Over a walk the two part company. A headset's own idea of where it is shifts as it
     is walked about, by centimetres over minutes, and COLMAP's whole shape of a long
     walk is its own, a little larger here and smaller there. On a walk of 25 minutes
-    the two were 2 to 4 cm apart at the median and 9 to 14 for the worst tenth
-    (December 2026). Neither is to be had as the truth. With this much taken out of
+    the two, laid one on the other as well as may be, were 2 to 3 cm apart at the median
+    and 4 to 5 for the worst tenth (December 2026). Neither is to be had as the truth. With this much taken out of
     what the pictures say (local), what is left is what they say of one photo against
     those taken about it: the headset's error of that one pose, and of the moment it
     was for. That is what a scan's report gives as how far the headset was out.

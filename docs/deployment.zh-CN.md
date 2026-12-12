@@ -8,14 +8,14 @@ README 的"运行方法"在一台带显卡的电脑上启动两个服务。这�
 
 `darkroom-backend.exe` 做的就是下一节里手动做的事。它由 `.github/workflows/backend-exe.yml` 在 GitHub 的 Windows 机器上用 PyInstaller 从 `launcher/darkroom_backend.py` 构建,服务器的代码打在里面;打版本标签时会附到对应的 Release。在一台带 NVIDIA 显卡、驱动较新的电脑上双击它:
 
-1. **环境,只做一次。** 在 `%LOCALAPPDATA%\Darkroom` 里准备 Python 3.10 环境、CUDA 12.4 的 PyTorch 2.4.1、gsplat 1.5.3 和 README 里列的其它依赖:下载约 3 GB,占用约 6 GB。它从 GitHub 下载 [uv](https://github.com/astral-sh/uv) 来安装这些包,PyTorch 来自 download.pytorch.org,gsplat 的预编译包和 examples 文件夹、pycolmap 来自 GitHub。不需要编译,也不改动电脑上别的东西:删掉那个文件夹就全部移除。
+1. **环境,只做一次。** 在 `%LOCALAPPDATA%\Darkroom` 里准备 Python 3.10 环境、CUDA 12.4 的 PyTorch 2.4.1、gsplat 1.5.3 和 README 里列的其它依赖:下载约 3 GB,占用约 6 GB。它从 GitHub 下载 [uv](https://github.com/astral-sh/uv) 来安装这些包,PyTorch 来自 download.pytorch.org,gsplat 的预编译包和 examples 文件夹、pycolmap 来自 GitHub。它还会下载 [COLMAP](https://github.com/colmap/colmap) 4.2.1(不带 CUDA 的 Windows 版,下载 120 MB,占用 460 MB,按 SHA-256 核对),用来在训练的同时根据照片校正相机位姿;这一项下载失败时服务照常运行,按头显自己的位姿训练,下次启动再试。不需要编译,也不改动电脑上别的东西:删掉那个文件夹就全部移除。
 2. **服务。** 用它自己那份代码启动 `scripts/always_on.py run --no-update`:两个服务,停了会重新拉起,并让 Windows 不休眠。访问令牌在第一次启动时生成,留在那个文件夹里。关掉窗口,服务就停;勾选"开机自动启动"后每次登录都会打开它。
 3. **Tailscale。** 窗口里的"Tailscale 配置教程"列出四步(安装、用自己的账号登录、为 6006 端口打开 Funnel、地址能从外部连通),每完成一步自动打勾,打开 Funnel 有一个按钮。地址是你自己的,重启后不变。
 4. **绑定。** "绑定头显"显示带着这个地址和令牌的二维码。头显 app 对所有电脑都是同一个,用相机读它。
 
 它不会自己更新:新版本就是一个新的 exe,环境和扫描过的东西都保留。如果 6006 端口上已经有一个不是它自己启动的后端,它不会去动,窗口里会说明:先把那个停掉(如果设置过开机启动,运行 `python scripts/always_on.py uninstall`)。
 
-窗口的逻辑在 Mac 上用假状态走过一遍;工作流会在 GitHub 的 Windows 机器(没有 NVIDIA 显卡)上构建 exe 并试跑首次安装。这个程序还没有在带 NVIDIA 显卡的电脑上运行过。
+工作流会在 GitHub 的 Windows 机器(没有 NVIDIA 显卡)上构建 exe 并试跑首次安装:环境装得出来,gsplat 编译好的部分能加载,COLMAP 下载下来并能运行。2.1 的 exe 在一台带 NVIDIA 显卡的电脑上运行过(RTX 4060 笔记本,2026 年 12 月 12 日):头显用二维码和它配对,一次 25 分钟的行走训练完成。下载 COLMAP 是 2.1 之后加的,在那台电脑上是直接调用启动器里的函数试的,没有从构建好的 exe 里试过。
 
 ## 只用一台电脑,常开,任何网络都能访问
 

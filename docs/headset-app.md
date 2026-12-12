@@ -57,7 +57,8 @@ the menu looks for another code, and the computer there is stays until one is re
 what was being scanned or shown is given up, as by a reset. In made-up camera pictures
 (`scripts/pair_code.py --check`, read in the Unity editor by `PairingCheck`) a code is
 read from across a desk, out of focus, in glare and with the screen turned 35 degrees
-away, and not at 40. It has not been read by a headset's own camera yet.
+away, and not at 40. A Quest 3 has read it off a laptop's screen with its own camera and
+paired by it (app 2.0 and 2.1, December 2026).
 
 **Depth.** From app 2.0 the photos of each moment go with what the headset's depth
 sensor measured at that moment: a grid of 64 by 64 points of the left eye's depth map,
@@ -74,6 +75,16 @@ of. Points farther than 4 m from the camera are left to the two cameras. That fi
 a first value: a scan's summary (`depth_check` in `quest_capture.json`, and the scan's
 status) says how far the sensor and the two cameras agree, under 2 m, from 2 to 4 and
 from 4 to 8, and is what to set it by.
+
+On the first scans made with it (a Quest 3, 11 and 12 December 2026) the scans started
+from the sensor's points, and on a walk of 25 minutes the 1,319 photos added came with
+its distances. Where both measure, the two cameras put things farther off than the
+sensor does, and more so the farther: by 1.5% under 2 m and by 18% from 4 to 8 m on that
+walk. A third measure settled which was out: the same camera's photos from two places on
+the walk, half a metre apart where the two cameras are 6.4 cm apart, agree with the
+sensor to 1 or 2% out to 3 m. So it is the two cameras, by the angle between them, which
+is not quite what the headset reports (see "How the right camera sits" below). Past 3 m
+that walk had too few points to tell by, and the 4 m stands as it was.
 
 No photo is taken, in a scan or after it, while the menu or a question is open, nor for a
 second after it closes: the hand that points at it is up in front of the cameras, and
@@ -92,7 +103,14 @@ easily. Finishing a scan, starting one over a scene that is being trained or sho
 resetting, and leaving the app each ask first, on a panel that is answered like the menu
 and no other way: point at "confirm" or "cancel" and pull the trigger. No button answers
 it, so nothing pressed without looking can, and twelve seconds without an answer is a
-no. While a scan is being sent the trigger does nothing.
+no. While a scan is being sent the trigger does nothing. Between a scan going to the
+server and the first frame of its scene coming back the panel says "Training, waiting for
+the first frame", and the trigger asks as it does once the scene is there. A run that
+stops on an error shows the error's last line under "Training failed", and the thumbstick
+clears it without a question, there being nothing to lose. (On the first scans made with
+2.0 and 2.1, when the backend's training stopped at its first step, the panel said
+"Ready, no scene yet", the trigger started a new scan unasked and the thumbstick did
+nothing. The app with these four put right has been built and not yet run on a headset.)
 
 The app checks the connection before anything else and keeps checking: it tells apart no
 network at all, a server that does not answer, and a refused access token, says which on
@@ -116,8 +134,9 @@ app asks Android for its own headset's (the lens pose of its two cameras, `LensP
 and sends them with each photo, as it sends the photo's intrinsics; a photo without them
 gets those of our headset, in `scripts/quest_cameras.json`, and the scan's status says
 which were used (`lens_pose`). On our headset the two should be the same numbers, the
-file having been read from the same place over adb; that the app reads them has not been
-tried on a headset yet. The head poses go out in WebXR's axes, with z flipped from Unity's.
+file having been read from the same place over adb, and they are: what the app read
+there is the file's to within a millimetre and 0.04 degrees, and the server used it.
+The head poses go out in WebXR's axes, with z flipped from Unity's.
 Photos are taken whatever the link is doing and sent behind, each tried up to eight times
 with a pause after a failure, so a link that is down for a while loses nothing. Of the
 head's path only the poses around each photo are sent: every pose of a ten-minute scan was
@@ -192,6 +211,24 @@ within 5 s, 0.75° to 0.9° between 5 s and 3 minutes, 1.1° at 3 to 8 minutes a
 beyond. Photos added on a walk are compared across minutes and the scan's across seconds,
 so most of the degree is the headset's drift over the walk, not the moment a pose is for.
 
+**A photo's own moment.** Up to 2.1 a photo was taken to be from 50 ms before the app had
+it. The picture's timestamp was never used: it comes in nanoseconds, and the app compared
+it as seconds, found no clock it fitted, and fell back on the 50. Read as it comes, it
+makes a picture 32 ms old on average when the app has it, anywhere from 23 to 57. Set
+against the cameras that COLMAP works out from the pictures themselves (below), the
+photos of a scan of 244 were taken 16.0 ms before their timestamps, known to 0.4 ms; and
+pairs of the same photos set against each other by feature matches alone, as
+`pose_check.py` does, say 16 as well (12 to 22).
+So the 50 was right on the average and 5 ms out for a photo. With each photo's moment
+taken as 16 ms before its timestamp, what the head's turning leaves between the path and
+the pictures falls from 0.21° to 0.16°, and the app now does that, with the 50 for a
+timestamp it cannot read. The 16 is one headset's on one evening. What moment of an
+exposure a timestamp marks is written nowhere, so the server measures the offset again on
+every scan and corrects for it (below), and each photo goes with how old its timestamp
+made it and how long it was exposed, where the headset says (`age`, `exp`; "picture
+stamps" and "camera frames" in the app's log). Whether this headset says how long is not
+known yet: the app with this in it has been built and not run on one.
+
 What is left of that, and what a headset drifts by over a walk, the trainer takes up
 itself. For a headset's scan each moment has a small turn and a small move of its
 camera, which its two photos share, and each photo a gain and an offset for each colour:
@@ -210,6 +247,25 @@ Gaussians) the walk comes to 26.63 dB measured the second way, and 23.11 for the
 photos as given; the Gaussian in the middle is 27 mm across, where it was about 40. That
 replay has not been run with neither learnt and measured the second way, so how much of
 the 26.63 is the learning's is not known.
+
+**How the right camera sits beside the left** is learnt too, one small turn and move for
+all its photos (`seat` in `Fits`, the option `seat_rate`). The headset reports where its
+two cameras sit, and on ours the angle between them was a tenth of a degree from that
+when it was put on and 0.03° after twenty minutes of wear (0.098, 0.102, 0.081, 0.039
+and 0.026° over five parts of one walk): that is the distance by which the two cameras
+out-measured the depth sensor, above. A correction of a moment cannot make up for it,
+being shared by the two cameras; this one is the right camera's alone. On a scan of 242
+photos the run learnt 0.10° about the vertical, and COLMAP's adjustment of the same
+photos, which knows nothing of the run, gave 0.07°.
+
+**The poses corrected from the pictures.** All of the above takes the headset's poses and
+bends them a little. The pictures can say where they were taken outright, which is what
+COLMAP is for, and with the headset's poses to start from it does not take long:
+[pipeline.md](pipeline.md) has the steps, `scripts/refine.py` the code. It runs beside
+the training on the processor, from the first photo of a scan, and the run is given the
+corrected cameras when they are ready and again as a walk grows. A fitted figure can now
+be taken apart: `final.fitted` also gives the held-out photos lined up only, and matched
+in brightness only.
 
 **How PSNR is measured changed with this.** Every eighth moment of a scan is held out,
 and the two photos the two cameras take at one moment are now held out together. Before,
