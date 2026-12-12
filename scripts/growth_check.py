@@ -535,8 +535,21 @@ def topup(folder: Path):
     summary = webxr_scan.build_workspace(webxr_scan.CAPTURES / scan_id, folder / "again",
                                          scans.calibration, scans.latency_ms)
     check(summary["frames"] == 32 and summary["dropped"] == 0, "the scan built again has every photo")
-    check(summary["points_from"] == "random" and summary["points"] == 40000,
+    check(summary["points_from"] == "random" and summary["points"] == 40000 and summary["points_measured"] == 0,
           "and, its photos not being ones that can be read, its first points by guess")
+    # However many its two cameras measure, a scan starts from the same number of points:
+    # the measured ones, and guesses for the rest.
+    real = webxr_scan.pair_points
+    try:
+        for found, kept in ((5000, 5000), (60000, 40000), (2000, 0)):
+            webxr_scan.pair_points = lambda *a, found=found, **k: (np.full((found, 3), 7.0), np.full((found, 3), 9, np.uint8))
+            summary = webxr_scan.build_workspace(webxr_scan.CAPTURES / scan_id, folder / "again",
+                                                 scans.calibration, scans.latency_ms)
+            check(summary["points"] == 40000 and summary["points_measured"] == kept
+                  and summary["points_from"] == ("the two cameras" if kept else "random"),
+                  f"a scan with {found} points measured starts from 40000, {kept} of them measured: {summary['points_measured']}")
+    finally:
+        webxr_scan.pair_points = real
 
     # A photo taken where the path has a gap is dropped; one the path never reaches waits.
     send(30)

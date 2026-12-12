@@ -303,6 +303,10 @@ def read_photo(path: Path):
         return None
 
 
+# How many points a scan without the depth sensor starts from.
+FIRST_POINTS = 40000
+
+
 def pair_points(frames: list, lenses: dict, images: Path, tried: int = 200000, far: float = 30.0,
                 moments_most: int = 200):
     """Starting points from the headset's two cameras, in the colours of the photos.
@@ -380,9 +384,9 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
     frames taken from that moment on are paired by that latency instead. `track` pairs
     every photo with the head's path, also one that came with its own head (head_of).
 
-    The scan's first points are where its two cameras measure things to be
-    (pair_points); without `pairs`, or where that gives too few, anywhere along the
-    view rays, as they were before."""
+    The scan's first points, FIRST_POINTS of them, are where its two cameras measure
+    things to be (pair_points), and where those are fewer the rest are anywhere along
+    the view rays; without `pairs`, or with next to none measured, all of them are."""
     history = PoseHistory(read_poses(scan_dir))
     records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
     if out.exists():
@@ -412,30 +416,40 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
         raise ValueError(f"only {len(frames)} usable frames ({dropped} had no head pose)")
 
     captures = read_depth(scan_dir)
+    measured, points = 0, []
     if sum(len(points) for _, points in captures) >= 3000:
         points, colours = depth_points(captures, frames, lenses, times, scan_dir / "frames")
         seeded = "depth sensor"
-    else:
+    if len(points) < 3000:
         points, colours = pair_points(frames if pairs else [], lenses, scan_dir / "frames")
         seeded = "the two cameras"
-    if len(points) < 3000:
-        # Neither: seed points along the view rays, where the cameras were looking.
         rng = np.random.default_rng(0)
-        pick = rng.integers(0, len(frames), 40000)
-        centres = np.stack([frames[i][3] for i in pick])
-        forward = np.stack([frames[i][2][:, 2] for i in pick])
-        side_step = np.stack([frames[i][2][:, 0] for i in pick]) * rng.uniform(-0.6, 0.6, (len(pick), 1))
-        up_step = np.stack([frames[i][2][:, 1] for i in pick]) * rng.uniform(-0.6, 0.6, (len(pick), 1))
-        depth = rng.uniform(0.3, 3.0, (len(pick), 1))
-        points = centres + (forward + side_step + up_step) * depth
-        colours = rng.integers(90, 170, points.shape).astype(np.uint8)
-        seeded = "random"
+        if len(points) < 3000:
+            points, colours, seeded = np.zeros((0, 3)), np.zeros((0, 3), np.uint8), "random"
+        elif len(points) > FIRST_POINTS:
+            keep = rng.choice(len(points), FIRST_POINTS, replace=False)
+            points, colours = points[keep], colours[keep]
+        measured = len(points)
+        if measured < FIRST_POINTS:
+            # The rest, or all of them: along the view rays, where the cameras were
+            # looking. A run grows from the number it starts with, and later photos
+            # are given Gaussians in proportion to it, so a scan between bare walls,
+            # where little can be measured, starts with as many as any other.
+            pick = rng.integers(0, len(frames), FIRST_POINTS - measured)
+            centres = np.stack([frames[i][3] for i in pick])
+            forward = np.stack([frames[i][2][:, 2] for i in pick])
+            side_step = np.stack([frames[i][2][:, 0] for i in pick]) * rng.uniform(-0.6, 0.6, (len(pick), 1))
+            up_step = np.stack([frames[i][2][:, 1] for i in pick]) * rng.uniform(-0.6, 0.6, (len(pick), 1))
+            depth = rng.uniform(0.3, 3.0, (len(pick), 1))
+            points = np.concatenate([points, centres + (forward + side_step + up_step) * depth])
+            colours = np.concatenate([colours, rng.integers(90, 170, (len(pick), 3)).astype(np.uint8)])
     write_colmap(out / "sparse" / "0", lenses, frames, points, colours)
 
     cams = np.stack([frame[3] for frame in frames])
     summary = {
         "source": "WebXR scan", "frames": len(frames), "dropped": dropped,
         "latency_ms": latency_ms, "points": int(len(points)), "points_from": seeded,
+        "points_measured": int(measured),
         "depth_captures": len(captures),
         "coloured_points": int((colours != 128).any(axis=1).sum()),
         "camera_extent_m": np.round(cams.max(0) - cams.min(0), 2).tolist(),
