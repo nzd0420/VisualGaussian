@@ -186,8 +186,15 @@ namespace Darkroom
                 bool has = viewer != null && viewer.HasScene;
                 var link = viewer != null ? viewer.Connection : DarkroomViewer.Link.Checking;
                 bool connected = link == DarkroomViewer.Link.Ok;
+                // A scan has gone to the server and nothing of its scene has come yet: that
+                // is neither "ready" nor "no scene". And a run that stopped on an error says so.
+                bool awaiting = !has && connected && ((scanner != null && scanner.Handed)
+                    || status.state == "training" || status.state == "loading");
+                bool failed = !has && connected && !awaiting && status.state == "error";
                 title = !has && link == DarkroomViewer.Link.Checking ? Settings.Say("Checking the connection", "正在检查连接")
                     : !has && !connected ? Settings.Say("No connection", "没有连接")
+                    : awaiting ? Settings.Say("Training", "正在训练")
+                    : failed ? Settings.Say("Training failed", "训练失败")
                     : !has ? Settings.Say("Ready", "就绪")
                     : status.state == "training" ? Settings.Say("Training", "正在训练")
                     : status.state == "done" ? Settings.Say("Trained", "训练完成")
@@ -219,7 +226,20 @@ namespace Darkroom
                 }
                 else
                 {
-                    if (connected)
+                    if (awaiting)
+                    {
+                        rows.Add(Panel.Row.Text(Settings.Say("Waiting for the first frame", "等待第一帧"), "", large: true));
+                        rows.Add(Panel.Row.Text(Settings.Say("Server", "服务器"), LinkWords(viewer)));
+                        footer = Settings.Say("The scene will appear around you\nThumbstick press: give up",
+                            "场景会出现在你周围\n按下摇杆:放弃");
+                    }
+                    else if (failed)
+                    {
+                        rows.Add(Panel.Row.Text(Settings.Say("The server stopped on an error", "服务器训练时出错"), "", large: true));
+                        if (status.Fault.Length > 0) rows.Add(Panel.Row.Text(status.Fault, "", dim: true));
+                        footer = Settings.Say("Trigger: scan again\nThumbstick press: clear this", "扳机:重新扫描\n按下摇杆:清除");
+                    }
+                    else if (connected)
                     {
                         rows.Add(Panel.Row.Text(Settings.Say("No scene yet", "还没有场景")));
                         rows.Add(Panel.Row.Text(Settings.Say("Server", "服务器"), LinkWords(viewer)));

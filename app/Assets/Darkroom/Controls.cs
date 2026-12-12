@@ -47,13 +47,21 @@ namespace Darkroom
 
         /// <summary>A reset would end something: a scan, a scene being trained or shown.</summary>
         public bool SomethingToLose => viewer.HasScene || viewer.Status.state == "training"
-            || viewer.Status.state == "loading" || (scanner != null && scanner.State != Scanner.Phase.Idle);
+            || viewer.Status.state == "loading"
+            || (scanner != null && (scanner.State != Scanner.Phase.Idle || scanner.Handed));
 
         /// <summary>Reset, once the wearer has said they mean it. A thumbstick is pressed
-        /// by accident as easily as a trigger is pulled.</summary>
+        /// by accident as easily as a trigger is pulled. A run that has stopped on an error
+        /// is cleared without the question: nothing is lost with it.</summary>
         public void RequestReset()
         {
-            if (!SomethingToLose) return;
+            bool failed = viewer.Status.state == "error";
+            Debug.Log($"[darkroom] thumbstick pressed: {(SomethingToLose ? "something to reset" : failed ? "a failed run to clear" : "nothing to reset")}");
+            if (!SomethingToLose)
+            {
+                if (failed) ResetAll();
+                return;
+            }
             Scanner.Phase phase = scanner != null ? scanner.State : Scanner.Phase.Idle;
             string losing = phase == Scanner.Phase.Scanning
                     ? Settings.Say($"The scan being made ({scanner.Photos} photos) is thrown away.", $"正在进行的扫描({scanner.Photos} 张照片)会被丢弃。")

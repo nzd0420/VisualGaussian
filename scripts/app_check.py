@@ -53,10 +53,12 @@ def access_token(env: dict) -> str:
 
 def unity_editor() -> Path:
     version = (ROOT / "app/ProjectSettings/ProjectVersion.txt").read_text().split()[1]
-    editor = Path(f"/Applications/Unity/Hub/Editor/{version}/Unity.app/Contents/MacOS/Unity")
-    if not editor.exists():
-        sys.exit(f"Unity {version} not found at {editor}")
-    return editor
+    places = [Path(f"/Applications/Unity/Hub/Editor/{version}/Unity.app/Contents/MacOS/Unity"),
+              Path(f"C:/Program Files/Unity/Hub/Editor/{version}/Editor/Unity.exe")]
+    for editor in places:
+        if editor.exists():
+            return editor
+    sys.exit(f"Unity {version} not found at " + " or ".join(str(place) for place in places))
 
 
 def ray_traced(yaw_degrees: float) -> np.ndarray:

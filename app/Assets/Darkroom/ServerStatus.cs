@@ -12,6 +12,22 @@ namespace Darkroom
         public string state = "";
         public int run, step, max_steps, gaussians;
         public float steps_per_sec;
+        /// <summary>Why the run stopped, when its state is "error": the server's own
+        /// words, a Python traceback as a rule.</summary>
+        public string error = "";
+
+        /// <summary>The last line of what went wrong, which is the one that says what:
+        /// "ModuleNotFoundError: No module named 'packaging'". Short enough for a panel.</summary>
+        public string Fault
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(error)) return "";
+                string[] lines = error.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+                string last = lines.Length > 0 ? lines[lines.Length - 1].Trim() : "";
+                return last.Length > 110 ? last.Substring(0, 110) + "..." : last;
+            }
+        }
 
         static readonly Regex ToWorldPattern = new Regex(
             "\"to_world\"\\s*:\\s*\\[\\s*\\[(.*?)\\]\\s*\\]", RegexOptions.Singleline);

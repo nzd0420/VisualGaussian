@@ -181,6 +181,32 @@ namespace Darkroom
             public string reason = "";
         }
 
+        /// <summary>The scan has gone to the server, which has begun to train it, and nothing
+        /// of the scene has come back yet: there is something under way that the panel
+        /// has to say and the trigger must not start over without asking. (The server's own
+        /// status is asked for every two seconds, and is still the last run's for a moment.)</summary>
+        public bool Handed
+        {
+            get
+            {
+                if (!handed) return false;
+                double since = NowMs - handedAt;
+                string training = viewer != null ? viewer.Status.state : "";
+                // Over once a frame of the scene is here; or once the server's status, given
+                // time to be this run's, says the run has ended with none; or after two
+                // minutes of nothing, whatever the reason.
+                if ((viewer != null && viewer.HasScene) || since > 120000.0
+                    || (since > 5000.0 && training != "training" && training != "loading"))
+                {
+                    handed = false;
+                }
+                return handed;
+            }
+        }
+
+        bool handed;
+        double handedAt;
+
         /// <summary>The scan is training and the server takes more photos for it.</summary>
         public bool Adding { get; private set; }
         /// <summary>Photos taken since the scan was finished, and how many of them have
@@ -256,13 +282,33 @@ namespace Darkroom
             };
             trigger.Enable();
             if (viewer != null) viewer.WasReset += Abort;
+            if (cameraManager != null) cameraManager.frameReceived += CameraFrame;
         }
 
         void OnDisable()
         {
             trigger?.Dispose();
             if (viewer != null) viewer.WasReset -= Abort;
+            if (cameraManager != null) cameraManager.frameReceived -= CameraFrame;
             DropTaken();
+        }
+
+        // How long the cameras expose a picture, if they say: a picture is of the middle of
+        // its exposure, so with this its moment could be worked out from its timestamp
+        // rather than measured. Whether this headset says is not known until it is asked
+        // on one: the first frames say so in the log, and each photo's line of "picture
+        // stamps" has it after an e.
+        double exposureMs = double.NaN;
+        int cameraFrames;
+
+        void CameraFrame(ARCameraFrameEventArgs frame)
+        {
+            exposureMs = frame.exposureDuration.HasValue ? frame.exposureDuration.Value * 1000.0 : double.NaN;
+            if (++cameraFrames != 60) return;
+            Debug.Log("[darkroom] camera frames: exposure "
+                + (frame.exposureDuration.HasValue ? $"{exposureMs:F2} ms" : "not said")
+                + ", exposure offset " + (frame.exposureOffset.HasValue ? $"{frame.exposureOffset.Value:F2}" : "not said")
+                + ", timestamp " + (frame.timestampNs.HasValue ? $"{frame.timestampNs.Value} ns" : "not said"));
         }
 
         void Start()
@@ -378,7 +424,7 @@ namespace Darkroom
             else if (State == Phase.Idle)
             {
                 string training = viewer.Status.state;
-                if (viewer.HasScene || training == "training" || training == "loading")
+                if (viewer.HasScene || training == "training" || training == "loading" || Handed)
                 {
                     Menu.Ask(Settings.Say("Start a new scan?", "开始新的扫描?"),
                         Settings.Say("Training stops and the scene on show is discarded.", "当前的训练会停止,显示中的场景会被丢弃。"),
@@ -492,6 +538,7 @@ namespace Darkroom
             photoAt = 0.0;
             Note = "";
             ServerStep = "";
+            handed = false;
         }
 
         void DropTaken()
@@ -1010,7 +1057,8 @@ namespace Darkroom
         {
             stamps.Append(side == 0 ? " L" : " R").Append(number).Append(':')
                 .Append(double.IsNaN(age) ? "?" : age.ToString("F1", CultureInfo.InvariantCulture));
-            if (++stampsNoted >= 30) SayStamps(); // a line of the log is kept to 500 characters
+            if (!double.IsNaN(exposureMs)) stamps.Append('e').Append(exposureMs.ToString("F1", CultureInfo.InvariantCulture));
+            if (++stampsNoted >= 24) SayStamps(); // a line of the log is kept to 500 characters
         }
 
         /// <summary>The photos' timestamps noted since the last time, as one line of the log:
@@ -1226,6 +1274,8 @@ namespace Darkroom
                         else if (status.state == "training")
                         {
                             State = Phase.Idle;
+                            handed = true;
+                            handedAt = NowMs;
                             // Whether this server adds photos to a scene in training is
                             // asked, not assumed: an older one would take a photo sent now
                             // for the start of another scan.
