@@ -142,14 +142,16 @@ cameras together, and the figures are over all of them when a run ends.
 | A walk of 25 minutes indoors, trained as it was made, with the depth sensor (app 2.1, 12 December 2026): 1,501 photos, 1,319 of them added | 76,240 steps in 48 minutes, 470,442 Gaussians, 25.1 dB over 188 held-out views; 28.6 dB with each first lined up; drawn at 72 frames a second for the most part, 49 at the lowest |
 | A scan of 242 photos replayed, its poses corrected from the photos meanwhile | 26.4 dB over 32 held-out views, against 23.7 dB without; 30.4 dB either way with each first lined up |
 | The same scan with the headset's poses made worse, by a degree and 2 cm at random | 23.9 dB against 21.3 dB without; with each first lined up, 29.5 dB against 27.3 dB |
+| The walk of 25 minutes replayed at its own pace, its poses corrected meanwhile | 25.8 dB over 188 held-out views, against 24.8 dB without; 28.5 and 28.6 dB with each first lined up; 53 minutes of training against 51 |
 | Training on an RTX 4060 Laptop GPU (8 GB) | 23 to 25 steps a second on those two walks; 42 on a synthetic scan of 40 photos |
 | A frame on the wire | 30 to 43% of its raw size |
 
 The first two walks are replays: the photos of a walk made in the headset, given to the
 trainer again at the pace they were taken (`POST /scan/again`), with the settings as they
 are now. The third is what the headset and the laptop did on the evening itself. The last
-two rows are replays too, at four times the pace and a quarter of the training, so their
-figures compare with each other and not with the rows above.
+three rows are replays too. The two of the scan are at four times its pace with a quarter
+of the training, so their figures compare with each other and not with the rows above;
+the walk is at its own pace with the app's training.
 
 ## Run it
 

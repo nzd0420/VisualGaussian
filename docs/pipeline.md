@@ -132,13 +132,19 @@ where they are said to be taken, then with each first lined up to the scene):
 | A scan of 242 photos | 23.7 dB, 30.4 dB | 26.4 dB, 30.4 dB |
 | The same, the headset's poses made a degree and 2 cm worse at random | 21.3 dB, 27.3 dB | 23.9 dB, 29.5 dB |
 | A walk of 25 minutes, 1501 photos | 24.8 dB, 28.1 dB | 25.4 dB, 27.9 dB |
+| The same walk at its own pace, with the app's own training | 24.8 dB, 28.6 dB | 25.8 dB, 28.5 dB |
 
 On our headset, then, it puts the cameras right (each was 5 mm and 0.3° from where the
 headset had it among its neighbours, at the median) and leaves the scene as sharp as the
 trainer's own learning had already made it. Where the headset's poses are worse than
 that learning can make up for, the scene itself is the better for it. The scan of 242
-photos took COLMAP 63 s of processor time in all, in two workings out. Without COLMAP on
-the computer, none of this happens and a scan trains as before.
+photos took COLMAP 63 s of processor time in all, in two workings out. On the walk at its
+own pace (the other rows are at four times the pace, with a quarter of the training)
+COLMAP gave the run its cameras twelve times, was a third of the photos behind at the
+most, and had the whole walk worked out ten minutes after it ended: 35 minutes of
+processor time, 23 of them the adjustment. The training took 53 minutes where it takes
+51 without. Without COLMAP on the computer, none of this happens and a scan trains as
+before.
 
 ## 4. Streaming back and showing it live
 
