@@ -258,17 +258,26 @@ def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.
 def pair_depths(u: np.ndarray, v: np.ndarray, image: np.ndarray, K: np.ndarray,
                 camtoworld: np.ndarray, other: np.ndarray, other_K: np.ndarray,
                 other_camtoworld: np.ndarray, near: float, far: float,
-                reach: int = 4, texture: float = 3.0) -> np.ndarray:
+                reach: int = 4, texture: float = 3.0, past: int = 3) -> np.ndarray:
     """How far away the things at pixels (`u`, `v`) of a photo are, from the photo the
     headset's other camera took at the same moment: nan where that cannot be told.
 
     The two cameras are 6 cm apart, so a thing shows a little to one side in the other
-    photo, the more the nearer it is. Each distance from `near` to `far`, in steps of a
-    pixel of that shift, is tried: the pixel is put at that distance, looked up in the
-    other photo, and the patches round the two compared, each less its own mean, as the
-    two cameras do not expose alike. The distance that fits best is the answer if the
-    patch has something to tell by (`texture`, in grey levels of 255: a bare wall has
-    not), fits well, and fits clearly better than any other distance.
+    photo, the more the nearer it is, and not at all when it is far off. Each distance
+    from `near` outwards without end, in steps of a pixel of that shift, is tried: the
+    pixel is put at that distance, looked up in the other photo, and the patches round
+    the two compared, each less its own mean, as the two cameras do not expose alike.
+    The distance that fits best is the answer if the patch has something to tell by
+    (`texture`, in grey levels of 255: a bare wall has not), fits well, and fits
+    clearly better than any other distance.
+
+    A thing that does not shift is far off, and that is something known of it, unlike
+    a bare wall, of which nothing is. But how far cannot be told from a shift of a
+    pixel or less (a pixel is 45 m; half of one is 90 m, or the cameras' calibration
+    being that much out), so whatever is found farther than `far` is said to be `far`
+    away: put there, it at least stays behind everything nearer and moves as little as
+    it should when the head does. The search goes `past` steps beyond no shift at all,
+    for the calibration's sake; a best fit at its very end is no answer.
 
     `image` and `other` are [h, w, 3] in 0..255, the `K`s their intrinsics, the
     `camtoworld`s 4x4 in any one set of coordinates (only the one relative to the other
@@ -291,18 +300,25 @@ def pair_depths(u: np.ndarray, v: np.ndarray, image: np.ndarray, K: np.ndarray,
     patch = patch - patch.mean(axis=1, keepdims=True)
     contrast = np.abs(patch).mean(axis=1)
 
-    # From this camera to the other, and the shift of a pixel for each distance tried.
+    # From this camera to the other, and the shift of a pixel for each distance tried:
+    # one over the distance goes up from nothing (and `past` steps under it) by what
+    # shifts a pixel one pixel further.
     across = np.linalg.inv(other_camtoworld) @ camtoworld
     apart = float(np.linalg.norm(across[:3, 3]))
-    shifts = int(K[0, 0] * apart * (1.0 / near - 1.0 / far)) + 2
-    if apart <= 0.0 or shifts < 3:
+    if apart <= 0.0 or near <= 0.0:
         return answer
-    inverse = np.linspace(1.0 / far, 1.0 / near, shifts)
+    step = 1.0 / (K[0, 0] * apart)
+    shifts = int(1.0 / near / step) + 2 + past
+    if shifts < past + 3:
+        return answer
+    inverse = (np.arange(shifts) - past) * step
     rays = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(count)], axis=1)
     turned = rays @ across[:3, :3].T
     costs = np.full((shifts, count), np.inf, np.float32)
     for k, one in enumerate(inverse):
-        there = turned / one + across[:3, 3]
+        # The point at distance 1 / `one`, times `one`: no shift at all has no point,
+        # but it has a place in the other photo all the same.
+        there = turned + across[:3, 3] * one
         depth = np.maximum(there[:, 2], 1e-6)
         c = np.rint(other_K[0, 0] * there[:, 0] / depth + other_K[0, 2]).astype(np.int64)
         r = np.rint(other_K[1, 1] * there[:, 1] / depth + other_K[1, 2]).astype(np.int64)
@@ -327,9 +343,34 @@ def pair_depths(u: np.ndarray, v: np.ndarray, image: np.ndarray, K: np.ndarray,
         bend = before - 2.0 * fit + after
         nudge = np.where(np.isfinite(bend) & (bend > 1e-6), 0.5 * (before - after) / bend, 0.0)
     nudge = np.clip(np.nan_to_num(nudge), -0.5, 0.5)
-    found = inverse[k] + nudge * (inverse[1] - inverse[0])
-    answer[sure] = 1.0 / found[sure]
+    found = inverse[k] + nudge * step
+    answer[sure] = 1.0 / np.maximum(found[sure], 1.0 / far)
     return answer
+
+
+def borne_out(u: np.ndarray, v: np.ndarray, far: np.ndarray, beyond: float, within: float,
+              least: int = 3) -> np.ndarray:
+    """Which of the distances measured at points (`u`, `v`) of a photo (pair_depths, nan
+    where there is none) to believe: true for those, false for the rest.
+
+    A thing that does not shift between the two cameras is far off, and so, to
+    pair_depths, is a step of a staircase matched to the step above it, or a glint on
+    a bare floor. Put 30 m off, it is seen through the wall from the room behind, and
+    the bare floor round it goes with it. Such a match stands alone, and a far thing
+    that is really there is wider than one point. So a point said to be farther than
+    `beyond` is believed only if `least` others within `within` pixels of it are said
+    to be too. A point nearer than `beyond` is believed as it is, as it always was.
+    """
+    u, v, far = (np.asarray(part, np.float64) for part in (u, v, far))
+    known = np.isfinite(far)
+    distant = known & (far > beyond)
+    if not distant.any():
+        return known
+    at = np.flatnonzero(distant)
+    beside = (((u[at, None] - u[None, at]) ** 2 + (v[at, None] - v[None, at]) ** 2) <= within ** 2).sum(axis=1) - 1
+    doubted = np.zeros(len(far), bool)
+    doubted[at[beside < least]] = True
+    return known & ~doubted
 
 
 def photo_share(cap: int, photos: int, times: float = 2.0, most: float = math.inf) -> float:

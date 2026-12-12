@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import webxr_scan  # noqa: E402
-from growth import (MomentSplit, Schedule, ViewSampler, pair_depths, photo_share,  # noqa: E402
+from growth import (MomentSplit, Schedule, ViewSampler, borne_out, pair_depths, photo_share,  # noqa: E402
                     place_camera, seed_points, seeds_now, split_views, transform_scale, view_need)
 from webxr_scan import Lens, PoseHistory, Scans  # noqa: E402
 
@@ -277,6 +277,44 @@ def seeds():
                       told=(us[sure], vs[sure], far[sure]))
     check(len(put[0]) == 500 and np.abs(put[0][:, 2] - wall).max() < 0.25,
           "Gaussians for a photo are put at the distances measured, not anywhere along the ray")
+
+    # The same wall 16 m off is 2 pixels across in the other photo, and is still measured:
+    # to half a pixel of shift, which that far off is from 12.8 m to 21.3 m.
+    distant = pair_depths(us, vs, one, lens, here, pattern[:, 2:2 + side], lens, there, 0.3, 30.0)
+    check(np.isfinite(distant).mean() > 0.9 and np.nanmin(distant) > 12.7 and np.nanmax(distant) < 21.4,
+          "a wall 16 m off is measured, as well as two pixels of shift can tell")
+    # A hill on the horizon is in the same place in both photos. That it is far off is
+    # known, how far is not: it is said to be as far as is asked for, and no nearer.
+    horizon = pair_depths(us, vs, one, lens, here, one, lens, there, 0.3, 30.0)
+    check(np.isfinite(horizon).mean() > 0.9 and close(horizon[np.isfinite(horizon)], 30.0),
+          "what does not shift at all is far off: as far as the farthest distance told")
+    capped = pair_depths(us, vs, one, lens, here, pattern[:, 2:2 + side], lens, there, 0.3, 8.0)
+    check(np.isfinite(capped).mean() > 0.9 and close(capped[np.isfinite(capped)], 8.0),
+          "and nothing is told farther than that")
+    # The cameras' calibration a pixel out, the wrong way: still far off, not unknown.
+    beyond = pair_depths(us, vs, pattern[:, 1:1 + side], lens, here, one, lens, there, 0.3, 30.0)
+    check(np.isfinite(beyond).mean() > 0.9 and close(beyond[np.isfinite(beyond)], 30.0),
+          "nor is a thing lost that shifts a pixel the wrong way")
+    check(not np.isfinite(pair_depths(us, vs, bare, lens, here, bare, lens, there, 0.3, 30.0)).any(),
+          "a bare wall is still not measured: nothing is known of it")
+    # A far thing is believed where its neighbours are far too: a grid of points 10
+    # pixels apart, a far hill over the top rows of it, and one far point alone below.
+    grid_u, grid_v = [a.ravel().astype(float) for a in np.meshgrid(np.arange(10) * 10, np.arange(10) * 10)]
+    seen = np.where(grid_v < 30, 30.0, 2.0)
+    alone = 75  # row 7, column 5: a glint on the floor
+    seen[alone] = 30.0
+    seen[[81, 82]] = np.nan  # and two points of a bare patch, not measured at all
+    believed = borne_out(grid_u, grid_v, seen, 8.0, 25.0)
+    check(believed[grid_v < 30].all(), "a far thing as wide as the photo is believed, to its edge")
+    check(not believed[alone], "a far point alone among near ones is not")
+    check(believed[(grid_v >= 30) & np.isfinite(seen) & (np.arange(100) != alone)].all(), "every near point is believed as it is")
+    check(not believed[[81, 82]].any(), "and what was not measured stays so")
+    check(borne_out(grid_u, grid_v, np.full(100, 2.0), 8.0, 25.0).all(), "a photo with nothing far in it loses nothing")
+    told_far = np.isfinite(horizon)
+    put = seed_points(np.ones((side, side)), np.zeros((side, side)), one, lens, here, 0.3, 4.0, 500, rng,
+                      told=(us[told_far], vs[told_far], horizon[told_far]))
+    check(len(put[0]) == 500 and put[0][:, 2].min() > 27.0,
+          "Gaussians for the horizon are put far off, not within reach of the hand")
 
     # As dense where the wearer went later as where the scan was made.
     check(photo_share(300_000, 200) == 3000.0, "a photo is owed what a scan's has, twice over")

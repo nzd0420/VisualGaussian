@@ -39,7 +39,7 @@ import gsplat.strategy.ops as gsplat_ops
 from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
-from growth import (MomentSplit, Schedule, ViewSampler, moment_of, pair_depths, photo_share,
+from growth import (MomentSplit, Schedule, ViewSampler, borne_out, moment_of, pair_depths, photo_share,
                     place_camera, seed_points, seeds_now, split_views, transform_scale,
                     view_need)
 
@@ -277,6 +277,10 @@ class TrainConfig:
     grow_each: int = 2000  # and never more than this many for one photo
     grow_most: int = 4
     max_views: int = 1500
+    # The Gaussians a new photo brings are put as far off as its two cameras measure
+    # (growth.pair_depths). What they find farther than this many metres, where a
+    # thing no longer shifts between them by enough to tell how far, is put this far.
+    far_m: float = 30.0
     # The noise MCMC adds to the positions of faint Gaussians: times this, and none
     # moved further than `noise_most` times its own size (0: any distance).
     noise: float = 1.0
@@ -1050,7 +1054,8 @@ class Session:
         """How far away things are in a new photo, at the points of a grid, from the
         photo its twin camera took at the same moment (growth.pair_depths). Returns
         columns and rows on the small picture and distances in the scene's units, for
-        the points that could be measured, or None with no twin or too few of them."""
+        the points that could be measured, or None with no twin or too few of them.
+        A thing too far off to say how far counts as measured: `far_m` away."""
         side, _, number = Path(view["name"]).stem.partition("_")
         other_name = f"{'right' if side == 'left' else 'left'}_{number}.jpg"
         if side not in ("left", "right") or not number:
@@ -1072,11 +1077,12 @@ class Session:
         columns, rows = columns.ravel(), rows.ravel()
         try:
             far = pair_depths(columns, rows, image, view["K"], placed, other_image, other_K,
-                              other_placed, 0.3 * scale, 8.0 * scale, reach=6)
+                              other_placed, 0.3 * scale, self.cfg.far_m * scale, reach=6)
         except Exception:  # a photo is never lost to this: it is put by guess instead
             print(f"[run {self.run}] measuring {view['name']} failed:\n{traceback.format_exc()}", flush=True)
             return None
-        sure = np.isfinite(far)
+        # A far thing is believed where its neighbours on the grid are far too.
+        sure = borne_out(columns, rows, far, 8.0 * scale, 2.5 * (wide - 25) / 39)
         if sure.sum() < 8:
             return None
         return columns[sure] * width / wide, rows[sure] * height / tall, far[sure]
