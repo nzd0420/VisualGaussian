@@ -41,6 +41,7 @@ from growth import borne_out, pair_depths  # noqa: E402  (numpy only, as this is
 
 CAPTURES = ROOT / "captures"
 SCENES = ROOT / "scenes"  # with no GPU machine: the local training server's --scenes-dir
+REFINE = ROOT / "refine"  # COLMAP's own files for the scans whose cameras it puts right (refine.py)
 
 
 def settings() -> dict:
@@ -719,6 +720,123 @@ class TopUp:
             self.open, self.reason = False, "the run holds all the photos it can"
 
 
+class Refining:
+    """A scan's cameras being put right from its pictures, by COLMAP, while the photos
+    come in and while the scan trains (refine.py). Features and matches are found as the
+    photos arrive, which is most of the work; once the scan is training, the cameras are
+    worked out and given to the training server (POST /api/poses), and again each time
+    a walk has added a fifth more moments, and once more when it has stopped. Nothing
+    waits for it: the training has the headset's poses until then, and keeps them if
+    this comes to nothing. The run is given COLMAP's cameras as they are, laid on the
+    headset's as one piece, and takes from them how each camera sits against those
+    taken about it; where the whole of them is, it keeps as it has it."""
+
+    def __init__(self, scan_dir: Path, calibration: dict, latency_ms: float, upstream: tuple,
+                 until: float | None = None):
+        self.scan_dir, self.calibration, self.latency_ms, self.upstream = scan_dir, calibration, latency_ms, upstream
+        self.scene = ""     # the scene trained from this scan, once it is training
+        self.until = until  # only the photos taken before this moment: a walk gone through again
+        self.topup = None   # what gives the photos added to the scan their poses, to be told of their moments
+        self.alive = True
+        self.solved = 0    # the moments the last correction was worked out from
+        self.placed: dict = {}  # the cameras of the last working out, which the next starts from: photo -> (R, C)
+        self.retimed = None  # the latency that puts the photos at the moments they were taken, once known (_retime)
+        self.watch = False  # worked out and reported, and the run given nothing: to tell what the working out costs a run
+        self.report: dict = {"state": "finding features"}
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def stop(self):
+        self.alive = False
+
+    def _loop(self):
+        import refine
+        work, failures = None, 0
+        seen, since, last = 0, time.time(), 0.0  # the moments in hand, when the last came, how long the last working out took
+        while self.alive and failures < 4:
+            try:
+                # Where the headset put each photo: at the moment it came with, or, once
+                # those are known to be out (_retime), at the moment it was taken.
+                photos, lenses = refine.scan_photos(
+                    self.scan_dir, self.calibration, self.latency_ms if self.retimed is None else self.retimed,
+                    self.until, track=self.retimed is not None)
+                if "left" in lenses and "right" in lenses and photos:
+                    if work is None:
+                        work = refine.Refine(REFINE / self.scan_dir.name, self.scan_dir / "frames",
+                                             lenses, refine.seat_of(lenses))
+                    moments = work.prepare(photos)
+                    if moments != seen:
+                        seen, since = moments, time.time()
+                    topup = self.topup
+                    if topup is not None and self.retimed is not None and not topup.track:
+                        topup.track, topup.latency_ms = True, self.retimed  # one made since the moments were put right
+                    scene = self.scene
+                    # Worked out when there is a fifth more of the scan than last time,
+                    # and once more for what came after that, when no more has come for
+                    # a while: the end of a walk is not left as the headset had it.
+                    grown = moments >= max(self.solved + 8, int(self.solved * 1.2))
+                    quiet = moments > self.solved and time.time() - since > max(20.0, 0.5 * last)
+                    if scene and moments >= 8 and (grown or quiet):
+                        began = time.time()
+                        result = work.solve(photos, self.placed)
+                        self.solved, last = moments, time.time() - began
+                        if result is None:
+                            self.report = {"state": "too little of the scan could be placed", "moments": moments}
+                        elif self.alive and self.scene == scene:
+                            # The run is given them all, as COLMAP has them, and puts
+                            # those it has not settled itself among those it has
+                            # (live_server: _repose).
+                            sent = {"ok": False, "error": "only watched"} if self.watch else \
+                                self._send(scene, result["whole"], result.get("seat"))
+                            if sent.get("ok") or self.watch:
+                                self.placed.update(result["whole"])
+                            # And what the cameras say of the photos' moments: if those
+                            # are out, the photos still to come are placed at the
+                            # moments they are taken.
+                            moment = refine.moment_offset(self.scan_dir, lenses, photos, result["whole"])
+                            used = moment is not None and not self.watch and self._retime(moment)
+                            self.report = {"state": "given to the training" if sent.get("ok") else str(sent.get("error", "not taken"))[:120],
+                                           "moments": moments,
+                                           **{key: result[key] for key in ("photos", "placed", "scale", "moved_mm", "turned_deg",
+                                                                           "apart_mm", "seat_deg", "took")
+                                              if key in result}}
+                            if moment is not None:
+                                self.report["moment"] = {**moment, "used": used}
+                            print(f"[scan {scene}] cameras from the pictures: {self.report}", flush=True)
+                failures = 0
+            except Exception as error:
+                failures += 1
+                traceback.print_exc()
+                self.report = {"state": "failed", "error": str(error)[:200]}
+            time.sleep(2.0)
+
+    def _retime(self, moment: dict) -> bool:
+        """The photos are given their poses at the moments the pictures say they were
+        taken, when those are surely not the moments they came with: by 8 ms or more,
+        known to 2 ms, from 60 photos. (On the headset this was written with, the app's
+        moments are right to a millisecond, and nothing is changed: the app takes a
+        photo to be from 16 ms before its timestamp, which was measured on that headset
+        and need not hold on another.) Such photos take their poses from the head's
+        path at the corrected moment, not the head that came with them, which was asked
+        for at the wrong one: those still to come, as they come; the scan's own are put
+        right by the pictures' cameras themselves. Returns whether that is being done."""
+        if moment["photos"] < 60 or moment["sure_to_ms"] > 2.0 or abs(moment["later_ms"]) < 8.0:
+            return self.retimed is not None  # as it was: once put right, the moments stay so
+        self.retimed = self.latency_ms - moment["later_ms"]
+        topup = self.topup
+        if topup is not None:
+            topup.track, topup.latency_ms = True, self.retimed
+        return True
+
+    def _send(self, scene: str, poses: dict, seat) -> dict:
+        body = json.dumps({"scene": scene, "seat": seat,
+                           "poses": [[name, R.reshape(-1).tolist(), C.tolist()] for name, (R, C) in poses.items()]})
+        connection = http.client.HTTPConnection(*self.upstream, timeout=60)
+        connection.request("POST", "/api/poses", body=body)
+        reply = json.loads(connection.getresponse().read())
+        connection.close()
+        return reply
+
+
 class Scans:
     """Receives scans from the viewer and turns each into a training run."""
 
@@ -734,14 +852,39 @@ class Scans:
         self.status = {"state": "idle"}
         self.topup: TopUp | None = None  # for the scan that is training, if it takes more photos
         self.numbers = ("", {})  # a scan's name, and the numbers its photos are kept under (_numbers)
+        self.refining: Refining | None = None  # the scan in hand, its cameras being put right (Refining)
         self.lock = threading.Lock()
 
     def report(self) -> dict:
-        """The scan's status, with how the photos added since it was finished are doing."""
+        """The scan's status, with how the photos added since it was finished are doing
+        and what has come of putting its cameras right from its pictures."""
+        said = self.status
         topup = self.topup
         if topup is not None and self.status.get("id") == topup.scan_id:
-            return {**self.status, "topup": topup.report()}
-        return self.status
+            said = {**said, "topup": topup.report()}
+        refining = self.refining
+        if refining is not None and refining.scene and refining.scene == self.status.get("id"):
+            said = {**said, "cameras": refining.report}
+        return said
+
+    def _refine(self, scan_dir: Path, latency_ms: float, wanted: bool = True,
+                until: float | None = None) -> Refining | None:
+        """Start putting a scan's cameras right, in place of whatever scan that was
+        being done for. Only where the training server is on this computer, and where
+        COLMAP is to be found: without it a scan trains on the headset's poses as before."""
+        if self.refining is not None:
+            self.refining.stop()
+            self.refining = None
+        import refine
+        if wanted and not self.ssh_host and refine.colmap():
+            # What COLMAP kept of the scans before goes: a walk's is a gigabyte, and
+            # nothing is done with it once its scan is not the one in hand.
+            if REFINE.is_dir():
+                for old in REFINE.iterdir():
+                    if old.name != scan_dir.name:
+                        shutil.rmtree(old, ignore_errors=True)
+            self.refining = Refining(scan_dir, self.calibration, latency_ms, self.upstream, until)
+        return self.refining
 
     def _dir(self, scan_id: str) -> Path:
         safe = "".join(c for c in scan_id if c.isalnum() or c in "_-")
@@ -792,14 +935,14 @@ class Scans:
 
     def add_frame(self, scan_id: str, side: str, n: int, t: float, width: int, height: int,
                   jpeg: bytes, intrinsics: dict | None = None, head: list | None = None,
-                  lens: dict | None = None):
+                  lens: dict | None = None, noted: dict | None = None):
         # Everything about the photo is checked before anything of it is written: one
         # that is refused leaves no file, so the same photo sent again, corrected, is
         # not taken for one that was already received.
         if side not in ("left", "right"):
             raise ValueError("bad side")
         record = {"side": side, "n": n, "t": t, "width": width, "height": height,
-                  **(intrinsics or {}), **(lens or {})}
+                  **(intrinsics or {}), **(lens or {}), **(noted or {})}
         if head is not None:
             # The head at this photo's moment, as the headset tracked it: px, py, pz,
             # qx, qy, qz, qw, as a pose of the path is written.
@@ -829,6 +972,9 @@ class Scans:
                 path.unlink(missing_ok=True)
                 raise
             self._numbers(scan_dir)[side][kept] = t
+            # Its features are looked for while the rest of the scan is still coming.
+            if self.refining is None or self.refining.scan_dir != scan_dir:
+                self._refine(scan_dir, self.latency_ms)
             topup = self.topup
             if topup is not None and topup.scan_id == scan_dir.name:
                 # A photo for the scan that is training: it waits for its piece of the path.
@@ -918,11 +1064,19 @@ class Scans:
             if not reply.get("ok"):
                 raise RuntimeError(reply.get("error", "the training server refused the scene"))
             self._set(name, "training", frames=summary["frames"], **first_points(summary))
+            # Its cameras put right from its pictures as on the day (`"refine": false`
+            # leaves that out): from the photos the run has, and no others.
+            refining = self._refine(scan_dir, latency, bool(options.get("refine", True)), until)
+            if refining is not None:
+                refining.watch = options.get("refine") == "watch"
+                refining.scene = name
             if not walk:
                 return
             topup = TopUp(name, scan_dir, out, self.calibration, later_latency, self.upstream,
                           track=track, depth=bool(options.get("depth", True)))
             self.topup = topup
+            if refining is not None:
+                refining.topup = topup
             records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
             later = sorted((r for r in records if r["t"] - latency >= until), key=lambda r: (r["t"], r["side"]))
             speed = max(float(options.get("speed", 1.0)), 0.01)
@@ -937,6 +1091,8 @@ class Scans:
                 if self.topup is not topup or not topup.open:
                     break
                 topup.photo(record)
+                if refining is not None:
+                    refining.until = record["t"] - latency + 0.5
             if self.topup is topup:
                 topup.path([])
             print(f"[scan {name}] walked again: {topup.report()}", flush=True)
@@ -986,6 +1142,13 @@ class Scans:
                 self.topup = TopUp(scan_id, scan_dir, out, self.calibration,
                                    float(options.get("latency_ms", self.latency_ms)), self.upstream)
             self._set(scan_id, "training", frames=summary["frames"], **first_points(summary))
+            # The features and matches of its photos have been found while they came:
+            # now that there is a run to give them to, its cameras are worked out.
+            refining = self.refining
+            if refining is not None and refining.scan_dir == scan_dir and local:
+                refining.latency_ms = float(options.get("latency_ms", self.latency_ms))
+                refining.topup = self.topup
+                refining.scene = scan_id
         except Exception as error:
             traceback.print_exc()
             self._set(scan_id, "error", message=str(error)[:300])

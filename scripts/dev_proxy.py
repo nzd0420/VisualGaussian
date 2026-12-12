@@ -32,6 +32,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import math
 import os
 import mimetypes
 import secrets
@@ -540,9 +541,20 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                             seat = checked_pose(query["lt"].split(","), query["lr"].split(","))
                         except ValueError:
                             pass
+                    # And what the camera said of the picture itself, kept with it: how old
+                    # its timestamp made it when the sender had it, and how long it was
+                    # exposed, both in milliseconds.
+                    noted = {}
+                    for key, name in (("age", "stamp_age_ms"), ("exp", "exposure_ms")):
+                        try:
+                            value = float(query[key])
+                        except (KeyError, ValueError):
+                            continue
+                        if math.isfinite(value):
+                            noted[name] = value
                     scans.add_frame(query["id"], query["side"], int(query["n"]), float(query["t"]),
                                     int(query["w"]), int(query["h"]), body,
-                                    given if len(given) == 4 else None, head, seat)
+                                    given if len(given) == 4 else None, head, seat, noted or None)
                 elif url.path == "/scan/depth":
                     scans.add_depth(query["id"], float(query["t"]), body)
                 elif url.path == "/scan/path":
@@ -553,6 +565,9 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                 elif url.path == "/scan/reset":
                     scans.status = {"state": "idle"}
                     scans.topup = None
+                    if scans.refining is not None:
+                        scans.refining.stop()
+                        scans.refining = None
                 elif url.path == "/scan/again":
                     # Train a scan again from what was kept of it (Scans.again).
                     scans.again(query["id"], json.loads(body or b"{}"))

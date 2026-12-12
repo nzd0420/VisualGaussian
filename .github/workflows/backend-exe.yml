@@ -66,6 +66,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "gsplat's CUDA backend does not import" }
           if (-not (Test-Path "$env:DARKROOM_HOME\app\third_party\gsplat\examples\datasets\colmap.py")) { throw "no gsplat examples" }
           if (-not (Test-Path "$env:DARKROOM_HOME\app\scripts\always_on.py")) { throw "no server code" }
+          # COLMAP, which puts a scan's cameras right from its pictures: fetched, and it runs.
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $said = & "$env:DARKROOM_HOME\tools\colmap\bin\colmap.exe" help
+          if ($LASTEXITCODE -ne 0) { throw "COLMAP was not fetched, or does not run" }
+          $said | Select-Object -First 1
       - name: Try the servers' own checks in that environment
         shell: pwsh
         env:

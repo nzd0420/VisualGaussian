@@ -74,6 +74,16 @@ class Schedule:
         self.total = max(self.total + views * self.steps_per_view, step + self.tail)
         self.since, self.since_at = step, at
 
+    def stay(self, step: int):
+        """The cameras were put right with `step` steps done (live_server: _repose): a
+        run that has less than `tail` steps to go is given that many, for the scene to
+        settle on them. The rate is not put back: it falls on from where it is."""
+        if self.total >= step + self.tail:
+            return
+        at = self.progress(step)
+        self.total = step + self.tail
+        self.since, self.since_at = step, at
+
     @property
     def refine_stop(self) -> int:
         """Gaussians are moved and added until this step: for the first 85% of the run,
@@ -88,12 +98,22 @@ class ViewSampler:
     has just arrived is also given `visits` steps of its own, on every other step for
     as long as any such are owed: what is new takes shape quickly, and what was there
     is still trained on half the time, so it is not forgotten.
+
+    Of the steps that are not a new photo's, `prefer` of every one go to the photo that
+    `choose` names among those trained on. A run names the ones its scene shows worst,
+    so a part that came late, or one that has gone wrong since, is worked on more than
+    its turn alone would give it. The rest of the steps go round as before: every photo
+    still has its turn, at 1 - `prefer` of the pace, and none is left out for being
+    shown well.
     """
 
-    def __init__(self, train: list, shuffle, visits: int = 15):
+    def __init__(self, train: list, shuffle, visits: int = 15, prefer: float = 0.0, choose=None):
         self.train = list(train)
         self.shuffle = shuffle  # n -> the numbers 0..n-1 in a random order
         self.visits = visits
+        self.prefer = min(max(prefer, 0.0), 0.9)
+        self.choose = choose  # the photos trained on -> one of them, or None
+        self.owed = 0.0
         self.order: list = []
         self.fresh: deque = deque()  # [photo, steps still owed]
         self.turn = False
@@ -112,6 +132,13 @@ class ViewSampler:
             if item[1] > 0:
                 self.fresh.append(item)
             return item[0]
+        if self.choose is not None and self.prefer > 0.0:
+            self.owed += self.prefer
+            if self.owed >= 1.0:
+                self.owed -= 1.0
+                photo = self.choose(self.train)
+                if photo is not None:
+                    return photo
         if not self.order:
             self.order = [self.train[j] for j in self.shuffle(len(self.train))]
         return self.order.pop()
@@ -180,6 +207,37 @@ def place_camera(transform: np.ndarray, R: np.ndarray, C: np.ndarray) -> np.ndar
     camera[:3, :3], camera[:3, 3] = R, C
     placed = np.asarray(transform, dtype=np.float64) @ camera
     placed[:3, :3] /= np.linalg.norm(placed[0, :3])
+    return placed
+
+
+def among(camera: np.ndarray, seen: np.ndarray, held: np.ndarray) -> np.ndarray:
+    """Where a camera belongs among cameras that a run has settled.
+
+    `camera` is a 4x4 camera-to-world matrix as the pictures have it (COLMAP: see
+    scripts/refine.py); `seen` [n, 4, 4] are other cameras of the same answer, and `held`
+    [n, 4, 4] where the run has those: the poses it was given with what it has learnt
+    for them since, which is where its scene shows their photos best. What the pictures
+    are trusted for is how the camera sits against those others, not where the whole of
+    them is: so the camera is carried over by what takes `seen` to `held`: their turn,
+    averaged, and the size and shift that put the one set of positions on the other.
+    """
+    seen, held = np.asarray(seen, np.float64), np.asarray(held, np.float64)
+    between = held[:, :3, :3] @ seen[:, :3, :3].transpose(0, 2, 1)
+    w = np.stack([between[:, 2, 1] - between[:, 1, 2], between[:, 0, 2] - between[:, 2, 0],
+                  between[:, 1, 0] - between[:, 0, 1]], axis=1).mean(axis=0) / 2.0
+    angle = float(np.linalg.norm(w))
+    K = np.array([[0.0, -w[2], w[1]], [w[2], 0.0, -w[0]], [-w[1], w[0], 0.0]])
+    turn = np.eye(3) + K if angle < 1e-9 else (
+        np.eye(3) + np.sin(angle) / angle * K + (1.0 - np.cos(angle)) / angle ** 2 * K @ K)
+    from_, to = seen[:, :3, 3].mean(axis=0), held[:, :3, 3].mean(axis=0)
+    spread = seen[:, :3, 3] - from_
+    size = 1.0
+    if (spread ** 2).sum() > 1e-12:
+        size = float((((held[:, :3, 3] - to) @ turn) * spread).sum() / (spread ** 2).sum())
+        size = min(max(size, 0.95), 1.05)
+    placed = np.eye(4)
+    placed[:3, :3] = turn @ np.asarray(camera, np.float64)[:3, :3]
+    placed[:3, 3] = size * turn @ (np.asarray(camera, np.float64)[:3, 3] - from_) + to
     return placed
 
 

@@ -107,6 +107,18 @@ def schedule():
     ended.extend(3000, 0)
     check(ended.total == 3500, "held-out photos alone change nothing")
 
+    # Cameras put right near the end: 500 steps from there, the rate falling on.
+    late = Schedule(3000)
+    rate = late.factor(2800)
+    late.stay(2800)
+    check(late.total == 3300 and close(late.factor(2800), rate) and close(late.factor(3300), 0.01),
+          "cameras put right near the end leave 500 steps, and the rate where it was")
+    rates = [late.factor(step) for step in range(2800, 3301)]
+    check(all(a >= b for a, b in zip(rates, rates[1:])), "from which it falls on")
+    soon = Schedule(3000)
+    soon.stay(1000)
+    check(soon.total == 3000 and soon.since == 0, "and with steps enough to go, nothing is changed")
+
 
 # ------------------------------------------------------------------------- sampler
 
@@ -143,6 +155,28 @@ def sampler():
     share = sum(p in new for p in late) / len(late)
     check(abs(share - len(new) / 24) < 0.06, "afterwards a new photo is one among all")
     check(set(picked) == set(range(24)), "no photo is left out")
+
+    # With a preference: a share of the steps go to the photo that is named, the rest
+    # round as before, and a new photo's own steps come first as they did.
+    named = []
+
+    def worst(among):
+        named.append(list(among))
+        return 7
+
+    views = ViewSampler(list(range(10)), shuffles(3), visits=4, prefer=0.25, choose=worst)
+    picked = [views.next() for _ in range(400)]
+    turns = [p for k, p in enumerate(picked) if (k + 1) % 4 != 0]
+    check(picked[3::4] == [7] * 100 and len(named) == 100 and named[0] == list(range(10)),
+          "a quarter of the steps are the photo named among those trained on")
+    check(all(turns[k:k + 10].count(p) == 1 for k in range(0, 300, 10) for p in range(10)),
+          "and every photo still has its turn in the rest")
+    views.add([10])
+    picked = [views.next() for _ in range(8)]
+    check(picked.count(10) == 4 and (picked[0::2] == [10] * 4 or picked[1::2] == [10] * 4),
+          "a new photo's own steps are not taken from it")
+    views = ViewSampler(list(range(10)), shuffles(3), prefer=0.25, choose=lambda among: None)
+    check(sorted(views.next() for _ in range(10)) == list(range(10)), "with none named, every photo in turn")
 
 
 # --------------------------------------------------------------------------- split
@@ -788,19 +822,193 @@ def numbering(folder: Path):
           "and so it is for photos that come after the server has been started again")
 
 
+def refining():
+    """What scripts/refine.py does besides running COLMAP, which is not run here: which
+    photos are the two of a moment, a rotation written as COLMAP writes one and read
+    back, and the scale, turn and shift that put one set of points on another."""
+    import refine
+    rng = np.random.default_rng(5)
+
+    def turn(axis, degrees):
+        axis = np.asarray(axis, float) / np.linalg.norm(axis)
+        K = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+        a = np.radians(degrees)
+        return np.eye(3) + np.sin(a) * K + (1 - np.cos(a)) * K @ K
+
+    same = True
+    for _ in range(50):
+        R = turn(rng.normal(size=3), rng.uniform(-179, 179))
+        same = same and np.allclose(refine.rotation(refine.qvec(R)), R, atol=1e-9)
+    check(same, "a rotation written for COLMAP is read back as it was")
+    check(close(refine.angle(turn([0, 1, 0], 0.07)), 0.07, 1e-6)
+          and np.allclose(np.degrees(refine.small_turn(turn([0, 1, 0], 0.07))), [0, 0.07, 0], atol=1e-6),
+          "a small turn is told by its angle and its axis")
+    points = rng.normal(size=(40, 3))
+    R, shift = turn([1, 2, 3], 25.0), np.array([0.3, -1.2, 2.0])
+    scale, found, moved = refine.similarity(points, 1.07 * points @ R.T + shift)
+    check(close(scale, 1.07, 1e-9) and np.allclose(found, R, atol=1e-9) and np.allclose(moved, shift, atol=1e-9),
+          "the scale, turn and shift between two sets of points are found")
+    eye, zero = np.eye(3), np.zeros(3)
+    photos = [("left_0000.jpg", "left", eye, zero, 0.0), ("right_0000.jpg", "right", eye, zero, 1.0),
+              ("right_0001.jpg", "right", eye, zero, 451.0),                # the right camera alone
+              ("left_0001.jpg", "left", eye, zero, 900.0), ("right_0002.jpg", "right", eye, zero, 900.4),
+              ("left_0002.jpg", "left", eye, zero, 1350.0)]                 # and the left alone
+    pairs = [(left[0], right[0]) for left, right in refine.moments_of(photos)]
+    check(pairs == [("left_0000.jpg", "right_0000.jpg"), ("left_0001.jpg", "right_0002.jpg")],
+          "the two photos of a moment are found by their times, whatever their numbers")
+
+    # A headset that has drifted: the pictures put a walk's cameras half a degree round
+    # and some centimetres off where it put them. A photo that comes after is given the same.
+    round_, off = turn([0.2, 1.0, 0.1], 0.5), np.array([0.03, -0.01, 0.02])
+    walk = [(f"left_{n:04d}.jpg", "left", turn(rng.normal(size=3), rng.uniform(0, 40)),
+             np.array([0.15 * n, 1.6, 0.05 * n]) + rng.normal(size=3) * 0.02, 450.0 * n) for n in range(30)]
+    found = {name: (round_ @ R, round_ @ C + off) for name, _, R, C, _ in walk}
+    drift = refine.Drift(walk, found)
+    R, C = turn(rng.normal(size=3), 25.0), np.array([4.6, 1.5, 1.6])
+    placed = drift.at(450.0 * 31, R, C)
+    check(np.allclose(placed[0], round_ @ R, atol=1e-6) and np.allclose(placed[1], round_ @ C + off, atol=1e-6),
+          "what the cameras about a moment have in common is found: a turn and a shift")
+    there = drift.back(450.0 * 31, *placed)
+    check(np.allclose(there[0], R, atol=1e-9) and np.allclose(there[1], C, atol=1e-9), "and taken out again")
+    # The pictures' cameras as they are among the headset's: of a walk that the pictures
+    # have a little larger and elsewhere, nothing is left; of one camera that they have
+    # 2 cm and half a degree from where the headset had it, nearly all of that is.
+    larger = {name: (round_ @ R, 1.02 * round_ @ C + off) for name, _, R, C, _ in walk}
+    among = refine.local(walk, larger)
+    check(all(np.allclose(among[name][0], R, atol=1e-6) and np.allclose(among[name][1], C, atol=2e-3)
+              for name, _, R, C, _ in walk[3:-3]),
+          "a walk the pictures have turned, shifted and 2% larger is left where the headset had it")
+    name, _, R, C, _ = walk[15]
+    one = dict(found)
+    one[name] = (round_ @ turn([0, 1, 0], 0.5) @ R, round_ @ (C + np.array([0.02, 0.0, 0.0])) + off)
+    among = refine.local(walk, one)
+    check(0.4 < refine.angle(R.T @ among[name][0]) < 0.5 and 0.016 < np.linalg.norm(among[name][1] - C) < 0.02,
+          "one camera the pictures put elsewhere than its neighbours is put there")
+    other = walk[5][0]
+    check(refine.angle(walk[5][2].T @ among[other][0]) < 0.05 and np.linalg.norm(among[other][1] - walk[5][3]) < 0.003,
+          "and its neighbours hardly at all")
+    check(np.allclose(turn([3, 1, 2], 37.0), refine.turn_of(np.radians(37.0) * np.array([3, 1, 2]) / np.sqrt(14.0)), atol=1e-12),
+          "an axis times an angle is the rotation it is")
+    few = refine.Drift(walk, {name: found[name] for name in list(found)[:3]})
+    same = few.at(450.0 * 31, R, C)
+    check(same[0] is R and same[1] is C and refine.Drift(walk, {}).at(0.0, R, C)[1] is C,
+          "with next to no cameras put right, it is left where the headset put it")
+
+
+def placing():
+    """growth.among: a camera the pictures have a pose for is carried to where a run has
+    the cameras taken about it."""
+    import refine
+    from growth import among
+    rng = np.random.default_rng(11)
+
+    def turn(axis, degrees):
+        return refine.turn_of(np.radians(degrees) * np.asarray(axis, float) / np.linalg.norm(axis))
+
+    def camera(R, C):
+        placed = np.eye(4)
+        placed[:3, :3], placed[:3, 3] = R, C
+        return placed
+
+    seen = [camera(turn(rng.normal(size=3), rng.uniform(0, 60)), rng.normal(size=3)) for _ in range(12)]
+    round_, size, off = turn([0.3, 1.0, -0.2], 0.6), 1.02, np.array([0.04, -0.02, 0.01])
+    carried = lambda c: camera(round_ @ c[:3, :3], size * round_ @ c[:3, 3] + off)  # noqa: E731
+    held = [carried(c) for c in seen]
+    other = camera(turn(rng.normal(size=3), 33.0), np.array([0.4, -0.3, 1.2]))
+    check(np.allclose(among(other, np.stack(seen), np.stack(held)), carried(other), atol=1e-6),
+          "a camera goes with those about it: their turn, their size and their shift")
+    check(np.allclose(among(seen[3], np.stack(seen), np.stack(held)), held[3], atol=1e-6),
+          "and one of them to where it is held")
+    # Each held a little elsewhere than that, as what a run learns for each leaves them:
+    # the camera is carried by what they have in common.
+    loose = [camera(turn(rng.normal(size=3), 0.2) @ c[:3, :3], c[:3, 3] + rng.normal(size=3) * 0.004) for c in held]
+    placed, exact = among(other, np.stack(seen), np.stack(loose)), carried(other)
+    check(refine.angle(placed[:3, :3].T @ exact[:3, :3]) < 0.12 and np.linalg.norm(placed[:3, 3] - exact[:3, 3]) < 0.01,
+          "what each of them has of its own hardly moves it")
+    spot = [camera(c[:3, :3], np.array([1.0, 2.0, 3.0])) for c in seen]
+    moved = [camera(round_ @ c[:3, :3], np.array([1.5, 2.0, 3.0])) for c in spot]
+    placed = among(camera(np.eye(3), np.array([1.0, 2.0, 4.0])), np.stack(spot), np.stack(moved))
+    check(np.allclose(placed[:3, 3], np.array([1.5, 2.0, 3.0]) + round_ @ np.array([0.0, 0.0, 1.0]), atol=1e-9),
+          "cameras all at one spot say nothing of size, and none is made up")
+
+
+def moments(folder: Path):
+    """Photos that were taken 12 ms later than they say. The cameras the pictures would
+    give are made up here from the head's path at the moments they were really taken;
+    refine.moment_offset is to find the 12 ms, and Refining to act on it or not."""
+    import refine
+    scan = folder / "captures" / "scan-moments"
+    scan.mkdir(parents=True)
+    rows = path_rows(-500.0, 40 * 450.0 + 500.0)
+    (scan / "poses.json").write_text(json.dumps(rows))
+    whole = PoseHistory(rows)
+    calibration = json.loads(Path(webxr_scan.__file__).with_name("quest_cameras.json").read_text())
+    intrinsics = {"left": {"fx": 868.0, "fy": 869.5, "cx": 644.3, "cy": 477.1},
+                  "right": {"fx": 866.2, "fy": 867.9, "cx": 636.8, "cy": 482.6}}
+    lenses = {side: Lens(calibration[side], 1280, 960, intrinsics[side]) for side in ("left", "right")}
+    photos, found = [], {}
+    for n in range(40):
+        for side in ("left", "right"):
+            name = f"{side}_{n:04d}.jpg"
+            photos.append((name, side, *lenses[side].pose(*whole.at(n * 450.0)), n * 450.0))
+            found[name] = lenses[side].pose(*whole.at(n * 450.0 + 12.0))
+    said = refine.moment_offset(scan, lenses, photos, found)
+    check(said is not None and abs(said["later_ms"] - 12.0) < 0.3 and said["sure_to_ms"] < 0.5 and said["photos"] == 80,
+          f"photos taken 12 ms later than they say are found to be: {said}")
+    own = refine.moment_offset(scan, lenses, photos, found, own=True)
+    check(own is not None and abs(own["later_ms"] - 12.0) < 0.3, "and by the poses they came with as by the path")
+    put_right = refine.moment_offset(scan, lenses, photos, found, shift_ms=12.0)
+    check(put_right is not None and abs(put_right["later_ms"]) < 0.3 and put_right["left_over_deg"] < 0.01,
+          "with their moments put right nothing is left")
+    check(refine.moment_offset(scan, lenses, photos[:30], found) is not None
+          and refine.moment_offset(scan, lenses, photos[:16], found) is None,
+          "too few photos tell nothing")
+    still = {name: (R, C) for name, _, R, C, _ in photos}
+    check(abs(refine.moment_offset(scan, lenses, photos, still)["later_ms"]) < 0.3,
+          "photos taken when they say are found to be")
+    check(refine.moment_offset(folder / "captures" / "none", lenses, photos, found) is None,
+          "and without the head's path nothing is said")
+
+    class Later:  # what gives the photos still to come their poses (TopUp), as far as this goes
+        track, latency_ms = False, 0.0
+
+    refining = webxr_scan.Refining.__new__(webxr_scan.Refining)  # with no thread of its own
+    refining.latency_ms, refining.topup, refining.retimed = 0.0, Later(), None
+    for moment, why in (({"later_ms": 2.5, "sure_to_ms": 0.5, "photos": 200}, "a few milliseconds"),
+                        ({"later_ms": -30.0, "sure_to_ms": 3.0, "photos": 200}, "an offset not surely known"),
+                        ({"later_ms": -30.0, "sure_to_ms": 0.5, "photos": 40}, "an offset from few photos")):
+        check(not refining._retime(moment) and not refining.topup.track and refining.topup.latency_ms == 0.0,
+              f"{why}: the photos to come are left as they are")
+    check(refining.retimed is None, "nor are the scan's own photos looked at any otherwise")
+    check(refining._retime({"later_ms": -30.0, "sure_to_ms": 0.5, "photos": 200})
+          and refining.topup.track and close(refining.topup.latency_ms, 30.0) and close(refining.retimed, 30.0),
+          "photos surely 30 ms earlier than they say: those to come get the path's pose 30 ms earlier")
+    check(refining._retime({"later_ms": -29.0, "sure_to_ms": 3.0, "photos": 200}) and close(refining.retimed, 30.0),
+          "once put right the moments stay so, whatever a later, less sure measure says")
+    refining.topup, refining.retimed = None, None
+    check(refining._retime({"later_ms": -30.0, "sure_to_ms": 0.5, "photos": 200}) and close(refining.retimed, 30.0),
+          "with no photos to come, the scan's own are put right all the same")
+
+
 def main():
+    # COLMAP is not run here, wherever this is run: the scans below are not pictures.
+    import refine
+    refine.colmap = lambda: ""
     schedule()
     sampler()
     split()
     camera()
     seeds()
     history()
+    refining()
+    placing()
     folder = Path(tempfile.mkdtemp(prefix="growth-check-"))
     try:
         topup(folder)
         numbering(folder)
         sensor(folder)
         lens_pose(folder)
+        moments(folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print(f"growth check: {checks} checks passed")

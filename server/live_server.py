@@ -39,9 +39,9 @@ import gsplat.strategy.ops as gsplat_ops
 from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
-from growth import (MomentSplit, Schedule, ViewSampler, borne_out, moment_of, pair_depths, photo_share,
-                    place_camera, seed_points, seeds_now, split_views, transform_scale, unsensed,
-                    view_need)
+from growth import (MomentSplit, Schedule, ViewSampler, among, borne_out, moment_of, pair_depths,
+                    photo_share, place_camera, seed_points, seeds_now, split_views, transform_scale,
+                    unsensed, view_need)
 
 try:
     from fused_ssim import fused_ssim
@@ -310,6 +310,15 @@ class TrainConfig:
     # bright each photo is beside the rest, in the same way (0: all taken as equal).
     pose_rate: float = 5e-4
     light_rate: float = 1e-2
+    # `seat_rate`: how the right camera sits beside the left, one correction for all
+    # its photos, learnt in the same way (0: as the headset says; and off with pose_rate).
+    seat_rate: float = 1e-4
+    # Which photo a step trains on (growth.ViewSampler). `prefer`: of the steps that
+    # are not a newly arrived photo's, the share given to photos the scene shows badly,
+    # each as likely as its loss to the power `prefer_power` (0: every photo in turn
+    # and nothing else, as it was).
+    prefer: float = 0.0
+    prefer_power: float = 2.0
 
 
 def _knn_mean_dist(points: torch.Tensor) -> torch.Tensor:
@@ -551,6 +560,28 @@ def turned(camtoworld: torch.Tensor, pose: torch.Tensor, scale: float) -> torch.
     return torch.cat([top, camtoworld.new_tensor([[0.0, 0.0, 0.0, 1.0]])])
 
 
+def seated(camtoworld: torch.Tensor, seat: torch.Tensor, scale: float) -> torch.Tensor:
+    """The pose (camera to world) of a camera that sits in its head a little otherwise
+    than was said: turned by seat[:3] (an axis times an angle) and moved by seat[3:]
+    metres, both in the camera's own axes, which is where a seat in a head is fixed."""
+    x, y, z = seat[0], seat[1], seat[2]
+    zero = torch.zeros_like(x)
+    turn = torch.linalg.matrix_exp(torch.stack([
+        torch.stack([zero, -z, y]), torch.stack([z, zero, -x]), torch.stack([-y, x, zero])]))
+    R = camtoworld[:3, :3] @ turn
+    C = camtoworld[:3, 3] + camtoworld[:3, :3] @ (seat[3:] * scale)
+    top = torch.cat([R, C[:, None]], dim=1)
+    return torch.cat([top, camtoworld.new_tensor([[0.0, 0.0, 0.0, 1.0]])])
+
+
+# A camera the run has settled is given up for where the pictures put it when the two are
+# this far apart: degrees, metres (Session._among). With a headset's poses made worse
+# by a degree and two centimetres a moment (a scan of 242 photos, December 2026) and
+# this at 0.8 and 0.03, the scene came to 29.0 dB, each held-out photo first lined up,
+# where it comes to 30.2 with the poses as they were and 27.3 with nothing done.
+OUT_DEG, OUT_M = 0.3, 0.01
+
+
 def lit(render: torch.Tensor, light: torch.Tensor) -> torch.Tensor:
     """A picture as a camera that exposed differently would have taken it: each colour
     times exp(light[:3]), plus light[3:]."""
@@ -566,6 +597,14 @@ class Fits:
     small move of its own, which its photos share (the two cameras are fixed to one
     head), learnt from the same loss as the scene.
 
+    How the right camera sits beside the left. That is the headset's calibration, the
+    same for every moment, and no moment's own correction can make up for it, being
+    shared by the two. On the one headset it was measured on it was out by 0.03 to
+    0.11 degrees, less the longer the headset had been worn (the depth sensor against
+    the two cameras, and COLMAP's bundle adjustment of the photos, each on its own:
+    December 2026). One small turn and move for all the right camera's photos, in that
+    camera's own axes, learnt as the rest is.
+
     And how bright each is. A camera that sets its own exposure does not show a wall
     equally bright in two photos. Each photo has a gain and an offset for each colour.
     The scene is drawn as the average photo shows it: the mean over the photos is taken
@@ -574,17 +613,22 @@ class Fits:
 
     def __init__(self, cfg: TrainConfig, scale: float):
         self.pose_rate, self.light_rate, self.scale = cfg.pose_rate, cfg.light_rate, scale
+        self.seat_rate = cfg.seat_rate if cfg.pose_rate > 0 else 0.0
         self.moments: dict = {}
         self.moment: list = []  # for each photo, the row of its moment
+        self.right: list = []   # for each photo, whether the right camera took it
         self.pose = Rows(6)
+        self.seat = Rows(6)     # one row: the right camera's seat beside the left
+        self.seat.grow(1)
         self.light = Rows(6)
         self.trained: list = []  # the photos trained on, whose lights are averaged
-        self.asked = self.bright = None  # the numbers the step in hand was drawn with
+        self.asked = self.sat = self.bright = None  # the numbers the step in hand was drawn with
 
     def add(self, names: list, train: list):
         """`names` is every photo so far, in order; `train` those trained on."""
         for name in names[len(self.moment):]:
             self.moment.append(self.moments.setdefault(moment_of(name), len(self.moments)))
+            self.right.append(Path(name).name.startswith("right_"))
         self.pose.grow(len(self.moments))
         self.light.grow(len(names))
         self.trained = list(train)
@@ -592,11 +636,68 @@ class Fits:
     def view(self, i: int, camtoworld: torch.Tensor, viewmat: torch.Tensor, step: int) -> torch.Tensor:
         """Photo i's view matrix for a training step. Not learnt in the first 500 steps:
         there is nothing sharp yet to line a photo up with."""
-        self.asked = None
+        self.asked = self.sat = None
         if self.pose_rate <= 0 or step < 500:
             return viewmat
         self.asked = self.pose.value[self.moment[i]].clone().requires_grad_(True)
+        if self.seat_rate > 0 and self.right[i]:
+            self.sat = self.seat.value[0].clone().requires_grad_(True)
+            camtoworld = seated(camtoworld, self.sat, self.scale)
         return turned(camtoworld, self.asked, self.scale)
+
+    @torch.no_grad()
+    def placed(self, i: int):
+        """Photo i has been given a pose worked out from the pictures: what was learnt
+        for its moment was learnt against the pose it had, and goes; and if the right
+        camera took it, where that camera sits is in the new pose already."""
+        row = self.moment[i]
+        self.pose.value[row] = 0.0
+        self.pose.mean[row] = 0.0
+        self.pose.square[row] = 0.0
+        self.pose.steps[row] = 0
+        self.right[i] = False
+
+    def settled(self, i: int, visits: int = 10) -> bool:
+        """Whether photo i's moment has been trained on often enough, since its camera
+        was last given, for what has been learnt of it to be worth keeping: by then it
+        is where the scene shows its photos best, which is more than any pose given
+        from outside can say."""
+        return self.pose_rate > 0 and self.pose.steps[self.moment[i]] >= visits
+
+    @torch.no_grad()
+    def held(self, i: int, camtoworld: torch.Tensor) -> torch.Tensor:
+        """Photo i's camera (camera to world) as the run has it: the pose given, as its
+        camera sits in the head, with what has been learnt for its moment."""
+        if self.seat_rate > 0 and self.right[i]:
+            camtoworld = seated(camtoworld, self.seat.value[0], self.scale)
+        if self.pose_rate <= 0:
+            return camtoworld
+        return torch.linalg.inv(turned(camtoworld, self.pose.value[self.moment[i]], self.scale))
+
+    @torch.no_grad()
+    def sit(self, seat):
+        """The right camera's seat, as the pictures have it, for the photos that still
+        have the headset's poses: taken as it is, and learnt on from there."""
+        self.seat.value[0] = torch.as_tensor(seat, dtype=self.seat.value.dtype, device=self.seat.value.device)
+        self.seat.mean[0] = 0.0
+        self.seat.square[0] = 0.0
+        self.seat.steps[0] = 0
+
+    @torch.no_grad()
+    def given(self, i: int, camtoworld: torch.Tensor) -> torch.Tensor:
+        """Photo i's pose as the headset gave it, with what the run has learnt of the
+        headset's cameras: that holds for a photo held out as for one trained on."""
+        if self.seat_rate <= 0 or i >= len(self.right) or not self.right[i]:
+            return camtoworld
+        return seated(camtoworld, self.seat.value[0], self.scale)
+
+    def seat_of(self, name: str, placed: np.ndarray) -> np.ndarray:
+        """The same for a camera that is not in the scene yet: its pose as a 4x4 array."""
+        if self.seat_rate <= 0 or not Path(name).name.startswith("right_"):
+            return placed
+        with torch.no_grad():
+            pose = seated(torch.from_numpy(np.asarray(placed, np.float32)).to(DEVICE), self.seat.value[0], self.scale)
+        return pose.cpu().numpy().astype(np.float64)
 
     def shown(self, i: int, render: torch.Tensor) -> torch.Tensor:
         """The scene as drawn for photo i, as bright as that photo is."""
@@ -610,6 +711,8 @@ class Fits:
         """After the loss has gone backward: photo i's own numbers take their step."""
         if self.asked is not None and self.asked.grad is not None:
             self.pose.step(self.moment[i], self.asked.grad, self.pose_rate)
+        if self.sat is not None and self.sat.grad is not None:
+            self.seat.step(0, self.sat.grad, self.seat_rate)
         if self.bright is not None and self.bright.grad is not None:
             self.light.step(i, self.bright.grad, self.light_rate)
 
@@ -621,6 +724,10 @@ class Fits:
             move = self.pose.value[:, 3:].norm(dim=1) * 1000.0
             found["turned_deg"] = [round(float(turn.median()), 3), round(float(turn.max()), 3)]
             found["moved_mm"] = [round(float(move.median()), 1), round(float(move.max()), 1)]
+        if self.seat_rate > 0:
+            seat = self.seat.value[0]
+            found["seat_deg"] = [round(float(v), 3) for v in torch.rad2deg(seat[:3])]
+            found["seat_mm"] = [round(float(v) * 1000.0, 2) for v in seat[3:]]
         if self.light_rate > 0 and self.trained:
             gain = self.light.value[self.trained][:, :3].mean(dim=1)
             found["gain_spread"] = round(float(gain.std()), 4)
@@ -830,6 +937,13 @@ class Session:
         # training loss, the share faded out (0.005 or less)].
         self.shape: list = []
         self.fits: dict = {}  # how far the cameras have been moved, and how unequal the photos
+        # Cameras put right from the pictures while the run goes (scripts/refine.py):
+        # those that have come and wait for the training thread, and what has been done
+        # with them: how many photos they have placed, the last of them at which step.
+        self.reposed: list = []
+        self.placed: dict = {}
+        self.put: set = set()   # the photos that have a camera from the pictures
+        self.whole: dict = {}   # the pictures' cameras as they last came, in the scene's coordinates: name -> 4x4
         self.at_end = None  # called with this run each time it comes to its end
         self.state = "loading"  # loading -> training -> done | stopped | error
         self.error = ""
@@ -870,6 +984,7 @@ class Session:
             "checks": self.checks[-200:],
             "shape": self.shape[-200:],
             "fits": self.fits,
+            "placed": self.placed,
             "history": self.history[-400:],
         }
 
@@ -892,6 +1007,17 @@ class Session:
         self.stop_flag = True
         with self.cond:
             self.cond.notify_all()  # a finished run may be waiting for more photos
+
+    def take_poses(self, poses: list, seat: list | None) -> dict:
+        """Where this run's photos were really taken, worked out from the pictures
+        themselves: [name, R (nine numbers, camera to world, rows first), C] for each, in
+        the coordinates the scene was given in, and how the right camera sits beside
+        the left (six numbers, as seated takes them) for the photos not among them.
+        The training thread takes them up at its next step (_repose)."""
+        with self.cond:
+            self.reposed.append((poses, seat))
+            self.cond.notify_all()
+        return {"ok": True, "taken": len(poses)}
 
     def add_views(self, views: list) -> dict:
         """More photos for this run, from the scan it is training (see load_view). They
@@ -980,47 +1106,56 @@ class Session:
         still = {name: value.detach() for name, value in splats.items()}
         colors = torch.cat([still["sh0"], still["shN"]], 1)
         before = self._psnr_of(scene, splats, viewmats, views)
-        after = []
+        # Lined up and matched in brightness, which is the figure; then each of the two
+        # alone, which says how much of the difference from "as given" is where the
+        # camera was said to be and how much is how the photo was exposed.
+        after = {"both": [], "pose_only": [], "light_only": []}
         for i in views:
             pixels = scene.images[i].to(DEVICE)[None].float() / 255.0
             height, width = pixels.shape[1:3]
-            pose = torch.zeros(6, device=DEVICE, requires_grad=True)
-            light = torch.zeros(6, device=DEVICE, requires_grad=True)
-            optimizer = torch.optim.Adam([{"params": [pose], "lr": 1.5e-3},
-                                          {"params": [light], "lr": 2e-2}])
+            fits = getattr(self, "fitting", None)
+            base = scene.camtoworlds[i] if fits is None else fits.given(i, scene.camtoworlds[i])
+            for kind, values in after.items():
+                pose = torch.zeros(6, device=DEVICE, requires_grad=kind != "light_only")
+                light = torch.zeros(6, device=DEVICE, requires_grad=kind != "pose_only")
+                optimizer = torch.optim.Adam([group for group in (
+                    {"params": [pose], "lr": 1.5e-3}, {"params": [light], "lr": 2e-2})
+                    if group["params"][0].requires_grad])
 
-            def drawn():
-                render, _, _ = rasterization(
-                    means=still["means"], quats=still["quats"],
-                    scales=torch.exp(still["scales"]),
-                    opacities=torch.sigmoid(still["opacities"]), colors=colors,
-                    viewmats=turned(scene.camtoworlds[i], pose, scale)[None],
-                    Ks=scene.Ks[i][None], width=width, height=height,
-                    sh_degree=self.cfg.sh_degree,
-                )
-                return lit(render, light)
+                def drawn():
+                    render, _, _ = rasterization(
+                        means=still["means"], quats=still["quats"],
+                        scales=torch.exp(still["scales"]),
+                        opacities=torch.sigmoid(still["opacities"]), colors=colors,
+                        viewmats=turned(base, pose, scale)[None],
+                        Ks=scene.Ks[i][None], width=width, height=height,
+                        sh_degree=self.cfg.sh_degree,
+                    )
+                    return lit(render, light)
 
-            for _ in range(40):
-                if self.stop_flag or self.incoming:
-                    return None
-                shown = drawn()
-                ssim = 1.0 - fused_ssim(
-                    shown.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2), padding="valid"
-                )
-                loss = F.l1_loss(shown, pixels) * (1.0 - self.cfg.ssim_lambda) + ssim * self.cfg.ssim_lambda
-                optimizer.zero_grad(set_to_none=True)
-                loss.backward()
-                optimizer.step()
-                for group in optimizer.param_groups:
-                    group["lr"] *= 0.92
-            with torch.no_grad():
-                mse = F.mse_loss(drawn().clamp(0, 1), pixels)
-            after.append(-10.0 * math.log10(max(mse.item(), 1e-10)))
+                for _ in range(40):
+                    if self.stop_flag or self.incoming:
+                        return None
+                    shown = drawn()
+                    ssim = 1.0 - fused_ssim(
+                        shown.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2), padding="valid"
+                    )
+                    loss = F.l1_loss(shown, pixels) * (1.0 - self.cfg.ssim_lambda) + ssim * self.cfg.ssim_lambda
+                    optimizer.zero_grad(set_to_none=True)
+                    loss.backward()
+                    optimizer.step()
+                    for group in optimizer.param_groups:
+                        group["lr"] *= 0.92
+                with torch.no_grad():
+                    mse = F.mse_loss(drawn().clamp(0, 1), pixels)
+                values.append(-10.0 * math.log10(max(mse.item(), 1e-10)))
         if not views:
             return None
-        return {"psnr": round(float(np.mean(after)), 2), "as_given": round(float(np.mean(before)), 2),
+        return {"psnr": round(float(np.mean(after["both"])), 2), "as_given": round(float(np.mean(before)), 2),
+                "pose_only": round(float(np.mean(after["pose_only"])), 2),
+                "light_only": round(float(np.mean(after["light_only"])), 2),
                 "views": len(views),
-                "held_out": {scene.names[i]: round(value, 2) for i, value in zip(views, after)}}
+                "held_out": {scene.names[i]: round(value, 2) for i, value in zip(views, after["both"])}}
 
     @torch.no_grad()
     def _psnr_of(self, scene: Scene, splats, viewmats, views: list) -> list:
@@ -1028,12 +1163,17 @@ class Session:
         for i in views:
             pixels = scene.images[i].to(DEVICE).float() / 255.0
             height, width = pixels.shape[:2]
+            # From where the headset said the photo was taken, with what the run has
+            # learnt of how the headset's cameras sit (Fits.given): nothing of the
+            # photo's own.
+            fits = getattr(self, "fitting", None)
+            view = viewmats[i] if fits is None else torch.linalg.inv(fits.given(i, scene.camtoworlds[i]))
             render, _, _ = rasterization(
                 means=splats["means"], quats=splats["quats"],
                 scales=torch.exp(splats["scales"]),
                 opacities=torch.sigmoid(splats["opacities"]),
                 colors=torch.cat([splats["sh0"], splats["shN"]], 1),
-                viewmats=viewmats[i][None], Ks=scene.Ks[i][None],
+                viewmats=view[None], Ks=scene.Ks[i][None],
                 width=width, height=height, sh_degree=self.cfg.sh_degree,
             )
             mse = F.mse_loss(render[0].clamp(0, 1), pixels)
@@ -1089,17 +1229,29 @@ class Session:
         other_name = f"{'right' if side == 'left' else 'left'}_{number}.jpg"
         if side not in ("left", "right") or not number:
             return None
+        # The two cameras as the run has learnt they sit beside each other: a tenth of
+        # a degree between them is a pixel of the shift that distance is told by. A
+        # camera the pictures have placed has that in its pose already.
+        fits = getattr(self, "fitting", None)
         other = twins.get((moment_of(other_name), other_name))
         if other is not None:
             other_image, other_K = other["image"], other["K"]
-            other_placed = place_camera(scene.transform, other["R"], other["C"])
+            if other.get("seated"):
+                other_placed = other["placed"]
+            else:
+                other_placed = place_camera(scene.transform, other["R"], other["C"])
+                if fits is not None:
+                    other_placed = fits.seat_of(other_name, other_placed)
         elif other_name in scene.names:
             index = scene.names.index(other_name)
             other_image = scene.images[index].cpu().numpy()
             other_K = scene.Ks[index].cpu().numpy().astype(np.float64)
-            other_placed = scene.camtoworlds[index].cpu().numpy().astype(np.float64)
+            there = scene.camtoworlds[index]
+            other_placed = (there if fits is None else fits.given(index, there)).cpu().numpy().astype(np.float64)
         else:
             return None
+        if fits is not None and not view.get("seated"):
+            placed = fits.seat_of(view["name"], placed)
         image = view["image"]
         tall, wide = image.shape[:2]
         columns, rows = np.meshgrid(np.linspace(12, wide - 13, 40), np.linspace(12, tall - 13, 40))
@@ -1120,6 +1272,116 @@ class Session:
         if sure.sum() < 8:
             return None
         return columns[sure] * width / wide, rows[sure] * height / tall, far[sure]
+
+    @torch.no_grad()
+    def _repose(self, scene: Scene, fits, schedule: Schedule, step: int) -> torch.Tensor:
+        """The cameras that were worked out from the pictures take the place of the
+        headset's, for the photos of this run that they are for. Returns every camera's
+        view matrix. The pictures are trusted for how one camera sits against those
+        taken about it, and the run for where the whole of them is: a camera that the
+        run has settled stays (_settled), and each of the rest is put among the settled
+        ones as the pictures have it sitting against them (_among). That is the cameras
+        the pictures have not placed before, those held out, which nothing trains on
+        and which so have the latest every time, and a settled one that the pictures
+        have far from where the run does (_among). For a camera that is placed, what
+        was learnt against the pose it had is dropped with that pose. A run near its
+        end is given the steps to settle (Schedule.stay); one that has finished is not
+        taken up again for this."""
+        with self.cond:
+            waiting, self.reposed = self.reposed, []
+        if scene.transform is None:
+            return torch.linalg.inv(scene.camtoworlds)
+        for poses, seat in waiting:
+            for name, R, C in poses:
+                self.whole[name] = place_camera(scene.transform, np.asarray(R, np.float64).reshape(3, 3),
+                                                np.asarray(C, np.float64).reshape(3))
+            # How the right camera sits, as the pictures have it, for the photos they
+            # have not placed: taken while the run has learnt little of it itself.
+            if fits is not None and seat is not None and fits.seat_rate > 0 and fits.seat.steps[0] < 200:
+                fits.sit(seat)
+        settled = self._settled(scene, fits)
+        count = out = 0
+        for i, name in enumerate(scene.names):
+            placed = self._among(scene, fits, name, settled)
+            if placed is None:
+                continue
+            scene.camtoworlds[i] = torch.from_numpy(placed).float().to(DEVICE)
+            if fits is not None:
+                fits.placed(i)
+            self.put.add(i)
+            count += 1
+            out += name in settled["all"]
+        if count and self.state != "done":
+            schedule.stay(step)
+            self.total_steps = schedule.total
+        # "out": the settled cameras that the pictures had far from where the run did.
+        self.placed = {"photos": len(self.put), "of": len(scene.names), "step": step,
+                       "times": self.placed.get("times", 0) + 1, "last": count,
+                       "out": self.placed.get("out", 0) + out}
+        print(f"[run {self.run}] step {step}: {count} cameras put where the pictures have them "
+              f"({out} of them settled ones that were far out), {len(self.put)} of {len(scene.names)} in all", flush=True)
+        return torch.linalg.inv(scene.camtoworlds)
+
+    def _settled(self, scene: Scene, fits) -> dict:
+        """The cameras of this run that are left where they are when the pictures'
+        cameras come: those it trains on that the pictures have placed once already,
+        and those it has trained on enough since they were given (Fits.settled). What
+        the run learns for such a camera puts it where its scene shows the photo best,
+        which no pose from outside does; and what was learnt goes when a camera is
+        placed, and is long in coming back on a walk, where a moment has its turn once
+        in a thousand steps. With them, for the left camera's, the two things the rest
+        are placed by: the camera as the pictures have it and as the run has it.
+        {"all": the names, "when": the moments' numbers, "seen": [n, 4, 4], "held": [n, 4, 4]}
+
+        (Tried without this, every camera taking the pictures' pose each time one came,
+        four ways of laying those on the headset's: the scene came out no sharper, 30.4
+        dB for a scan of 242 photos and 27.6 to 27.8 for a walk of 1501, each held-out
+        photo first lined up, which is what they come to without; and on the walk the
+        pictures' whole shape was centimetres from the headset's, and other every time
+        it was worked out.)"""
+        found = {"all": {}, "when": [], "seen": [], "held": []}
+        train = set(scene.train_idx)
+        for i, name in enumerate(scene.names):
+            if i not in train or name not in self.whole:
+                continue
+            if i not in self.put and not (fits is not None and fits.settled(i)):
+                continue
+            here = scene.camtoworlds[i] if fits is None else fits.held(i, scene.camtoworlds[i])
+            here = here.cpu().numpy().astype(np.float64)
+            found["all"][name] = here
+            when = moment_of(name)
+            if Path(name).name.startswith("left_") and when.isdigit():
+                found["when"].append(int(when))
+                found["seen"].append(self.whole[name])
+                found["held"].append(here)
+        found["when"] = np.array(found["when"])
+        return found
+
+    def _among(self, scene: Scene, fits, name: str, settled: dict, most: int = 12) -> np.ndarray | None:
+        """Where a photo's camera goes by the pictures (4x4, camera to world), or None
+        when they have no camera for it or it is one that is left where it is. Among
+        the settled cameras taken nearest it in time, as the pictures have it sitting
+        against those (growth.among); as the pictures have it outright while there are
+        no such yet, which is how a scan's cameras are first put right. A settled
+        camera is left, unless that is OUT_DEG or OUT_M from where the run has it."""
+        seen = self.whole.get(name)
+        if seen is None:
+            return None
+        when = moment_of(name)
+        held = settled["all"].get(name)
+        if len(settled["when"]) < 4 or not when.isdigit():
+            return seen if held is None else None
+        near = np.argsort(np.abs(settled["when"] - int(when)))[:most]
+        placed = among(seen, np.stack([settled["seen"][k] for k in near]), np.stack([settled["held"][k] for k in near]))
+        if held is None:
+            return placed
+        # A settled camera stays, unless the pictures have it far from where the run
+        # does: then what the run learnt for it has not put it right, as it cannot a
+        # pose that was given a degree out, and the pictures' word is taken. A headset
+        # that tracks worse than the one this was written with is what this is for.
+        turn = np.degrees(np.arccos(np.clip((np.trace(held[:3, :3].T @ placed[:3, :3]) - 1.0) / 2.0, -1.0, 1.0)))
+        apart = np.linalg.norm(held[:3, 3] - placed[:3, 3]) / transform_scale(scene.transform)
+        return placed if turn > OUT_DEG or apart > OUT_M else None
 
     @torch.no_grad()
     def _take_in(self, scene: Scene, splats, optimizers, strategy, schedule: Schedule,
@@ -1149,15 +1411,27 @@ class Session:
         # The photo the other camera took at the same moment, to measure distances by:
         # it comes with this one or has come before it.
         twins = {(moment_of(view["name"]), view["name"]): view for view in arrived}
+        # One that the pictures have a camera for already (_repose) comes in where they
+        # put it, among the cameras the run has settled, and with how its camera sits in
+        # the head in that.
+        if any(view["name"] in self.whole for view in arrived):
+            settled = self._settled(scene, getattr(self, "fitting", None))
+            for view in arrived:
+                placed = self._among(scene, getattr(self, "fitting", None), view["name"], settled)
+                if placed is not None:
+                    view["placed"], view["seated"] = placed, True
         measured = 0
         fresh, seeds = [], []
         seeded = 0
+        beforehand = []
         for view in arrived:
             if view["name"] in have:
                 continue
             have.add(view["name"])
             index = len(scene.images)
-            placed = place_camera(scene.transform, view["R"], view["C"])
+            if view.get("seated"):
+                beforehand.append(index)
+            placed = view["placed"] if view.get("seated") else place_camera(scene.transform, view["R"], view["C"])
             camtoworld = torch.from_numpy(placed).float().to(DEVICE)
             # Kept in ordinary memory, and sent to the GPU for the step that uses it:
             # a long walk is more photos than the GPU has room for beside the scene.
@@ -1267,6 +1541,9 @@ class Session:
         self.count = len(splats["means"])
         if self.fitting:
             self.fitting.add(scene.names, scene.train_idx)
+            for index in beforehand:
+                self.fitting.placed(index)
+        self.put.update(beforehand)
         print(f"[run {self.run}] step {step}: {len(arrived)} more photos ({len(fresh)} to train on), "
               f"{seeded} Gaussians to start from ({moved} of them moved from elsewhere, "
               f"distances measured for {measured} photos), "
@@ -1329,8 +1606,25 @@ class Session:
         self.slope = math.log(schedule.end) / max(cfg.max_steps, 1)
         self.lead = torch.zeros(len(splats["means"]), device=DEVICE)
         viewmats = torch.linalg.inv(scene.camtoworlds)
+        # How badly the scene shows each photo, of late: the loss of the last steps that
+        # trained on it. A photo not yet trained on counts as the worst there is.
+        shown_loss = torch.zeros(len(scene.images), device=DEVICE)
+        chosen_from = [None, 0]  # the photos trained on, as a tensor, and how many they were
+
+        def worst(train: list):
+            nonlocal shown_loss
+            if len(shown_loss) < len(scene.images):
+                more = len(scene.images) - len(shown_loss)
+                shown_loss = torch.cat([shown_loss, shown_loss.max().expand(more).clone()])
+            if chosen_from[1] != len(train):
+                chosen_from[0], chosen_from[1] = torch.tensor(train, device=DEVICE), len(train)
+            known = shown_loss[chosen_from[0]]
+            known = torch.where(known > 0, known, known.max().clamp_min(1e-4))
+            return train[int(torch.multinomial(known ** cfg.prefer_power, 1))]
+
         sampler = ViewSampler(scene.train_idx, lambda n: torch.randperm(n).tolist(),
-                              visits=max(cfg.steps_per_view // 2, 1))
+                              visits=max(cfg.steps_per_view // 2, 1),
+                              prefer=cfg.prefer, choose=worst if cfg.prefer > 0 else None)
         split = MomentSplit(scene.names)
         rng = np.random.default_rng(0)
         # A headset's scan is in metres and its cameras are where the headset said:
@@ -1364,6 +1658,8 @@ class Session:
                 viewmats = self._take_in(scene, splats, optimizers, strategy, schedule,
                                          sampler, split, step, rng)
                 self.took["intake"] += time.time() - began
+            if self.reposed:
+                viewmats = self._repose(scene, fits, schedule, step)
             if step >= schedule.total:
                 if self.state != "done":
                     self.final = self._final(scene, splats, viewmats)
@@ -1429,6 +1725,10 @@ class Session:
                 shown.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2), padding="valid"
             )
             loss = l1 * (1.0 - cfg.ssim_lambda) + ssim * cfg.ssim_lambda
+            if cfg.prefer > 0 and i < len(shown_loss):
+                with torch.no_grad():
+                    before = shown_loss[i]
+                    shown_loss[i] = torch.where(before > 0, 0.7 * before + 0.3 * loss.detach(), loss.detach())
             if mcmc:
                 loss = loss + 0.01 * torch.sigmoid(splats["opacities"]).mean()
                 loss = loss + 0.01 * torch.exp(splats["scales"]).mean()
@@ -1812,6 +2112,12 @@ def make_handler(app: App):
                     if session is None or session.cfg.scene != options.get("scene"):
                         return self._json({"ok": False, "error": "that scene is not training"})
                     return self._json(session.add_views(options.get("views", [])))
+                if url.path == "/api/poses":
+                    # Where its photos were really taken, from the pictures (Session.take_poses).
+                    session = app.session
+                    if session is None or session.cfg.scene != options.get("scene"):
+                        return self._json({"ok": False, "error": "that scene is not training"})
+                    return self._json(session.take_poses(options.get("poses", []), options.get("seat")))
                 if url.path == "/api/stop":
                     if app.session:
                         app.session.stop()

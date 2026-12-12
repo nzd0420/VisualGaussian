@@ -27,6 +27,7 @@ stays in the program's own folder.
 import argparse
 import base64
 import ctypes
+import hashlib
 import io
 import json
 import os
@@ -72,6 +73,9 @@ OTHERS = ["numpy<2", "opencv-python", "scikit-learn", "imageio", "tqdm", "pillow
           "https://github.com/rmbrualla/pycolmap/archive/cc7ea4b7301720ac29287dbe450952511b32125e.zip"]
 GSPLAT_SOURCE = "https://github.com/nerfstudio-project/gsplat/archive/refs/tags/v1.5.3.zip"
 UV = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
+# COLMAP without CUDA: the correction it does runs on the processor, beside the training.
+COLMAP = "https://github.com/colmap/colmap/releases/download/4.2.1/colmap-x64-windows-nocuda.zip"
+COLMAP_SHA256 = "c493d88cb4a43f21afba42cb55bf786e5434a0420e73db0ba1454c5d8b3686ae"
 RECIPE = "\n".join([PYTHON_VERSION, *TORCH, GSPLAT, *OTHERS])
 TAILSCALE_DOWNLOAD = "https://tailscale.com/download/windows"
 
@@ -218,6 +222,35 @@ def fetch_examples(tell):
         raise Failed("gsplat's examples were not in the archive downloaded")
 
 
+def fetch_colmap(tell):
+    """COLMAP, with which a scan's cameras are put right from its pictures while it
+    trains (scripts/refine.py). The servers run without it, on the headset's own poses,
+    so nothing here stops the setup: it says what went wrong and goes on."""
+    program = TOOLS / "colmap" / "bin" / "colmap.exe"
+    if program.is_file():
+        return
+    tell(say("Fetching COLMAP (120 MB), which corrects a scan's camera poses from its pictures",
+             "正在下载 COLMAP(120 MB),用来根据照片校正相机位姿"))
+    archive = TOOLS / "colmap.zip"
+    try:
+        download(COLMAP, archive, tell)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if digest != COLMAP_SHA256:
+            raise Failed(f"the COLMAP archive is not the one expected (sha256 {digest[:16]}...)")
+        shutil.rmtree(TOOLS / "colmap", ignore_errors=True)
+        with zipfile.ZipFile(archive) as packed:
+            packed.extractall(TOOLS / "colmap")
+        if not program.is_file():
+            raise Failed("colmap.exe was not in the archive downloaded")
+    except (Failed, OSError, zipfile.BadZipFile) as error:
+        shutil.rmtree(TOOLS / "colmap", ignore_errors=True)
+        tell(say(f"COLMAP is not there ({error}): scans train on the headset's own poses. "
+                 "Starting the program again tries again.",
+                 f"COLMAP 没有装上({error}):扫描会按头显自己的位姿训练。重新打开程序会再试一次。"))
+    finally:
+        archive.unlink(missing_ok=True)
+
+
 def set_up(tell, need_card: bool = True) -> str:
     """Everything the servers need before they can start. Returns the graphics card."""
     HOME.mkdir(parents=True, exist_ok=True)
@@ -230,6 +263,7 @@ def set_up(tell, need_card: bool = True) -> str:
     copy_code(tell)
     make_environment(tell)
     fetch_examples(tell)
+    fetch_colmap(tell)
     return card
 
 

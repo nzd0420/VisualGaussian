@@ -20,6 +20,14 @@ The licenses below apply to the identified third-party components and the code a
 | --- | --- | --- |
 | [ZXing.Net 0.16.11](https://github.com/micjahn/ZXing.Net) | `app/Assets/Plugins/zxing.dll`, the netstandard2.0 build from its NuGet package, unmodified: reads the pairing QR code | [Apache-2.0](app/Assets/Plugins/zxing-LICENSE.txt); [notice](app/Assets/Plugins/zxing-NOTICE.txt) |
 
+## Programs fetched at setup
+
+Darkroom Backend downloads these the first time it runs. They are not in this repository or in the exe.
+
+| Program | Use | License |
+| --- | --- | --- |
+| [COLMAP 4.2.1](https://github.com/colmap/colmap/releases/tag/4.2.1) | The Windows build without CUDA, unmodified, run as a separate program by `scripts/refine.py` to correct a scan's camera poses from its photos | BSD-3-Clause, with the notices in [its repository](https://github.com/colmap/colmap) |
+
 ## Adapted source code
 
 | Upstream | Darkroom files and changes | License and copyright notice |
