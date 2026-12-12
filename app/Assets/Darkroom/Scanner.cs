@@ -76,7 +76,8 @@ namespace Darkroom
         // `EveryMs` as it always was, and standing still it is none, where it used to be
         // the same photo twice a second for as long as one stood.
         const float ScanNearMetres = 0.2f, ScanAlikeDegrees = 20f;
-        const int MaxBehind = 12;         // photos not yet sent: more than this, take none
+        // Photos not yet sent, and the depth that goes with them: more than this, take none.
+        const int MaxBehind = 18;
         const float PieceEveryMs = 1000f; // between pieces of the head's path
         const float PieceForMs = 6000f;   // after a photo, pieces go on being sent this long
         const float PathKeptMs = 1500f;   // of the head's path, while no photo needs it
@@ -89,6 +90,7 @@ namespace Darkroom
         [SerializeField] DarkroomViewer viewer;
         [SerializeField] ARCameraManager cameraManager;
         [SerializeField] Material markerMaterial;
+        [SerializeField] Depth depth;
 
         // A small wire pyramid where each photo was taken, pointing the way the head looked,
         // so the wearer can see what has been covered. They go when the scene appears.
@@ -129,6 +131,7 @@ namespace Darkroom
         float headOff, headOffMm;
         int headGiven, headMissed, headFrames, headless;
         int encoding;
+        bool noDepth; // the server has refused depth: none is sent
         string imageClock = "";
 
         struct Photo
@@ -138,6 +141,7 @@ namespace Darkroom
             public int tries;
             public bool more;      // added while the scene trains, not part of the scan
             public int generation; // of the scan it was taken for
+            public bool depth;     // not a photo: the depth sensor's points for one (Depth)
         }
 
         // Counts the scans begun or given up, so that a photo still being encoded or sent
@@ -216,6 +220,11 @@ namespace Darkroom
         double heldUntil; // and for a moment after it closes, while the hand comes down
         Vector3 lastPhotoAt; // where the head was for the last photo, in the room
         public bool Full => Photos >= Settings.MaxPhotos;
+        /// <summary>Depth captures of this scan that have reached the server, and why there
+        /// are none when there are none.</summary>
+        public int DepthSent { get; private set; }
+        public string DepthTrouble => depth == null ? Settings.Say("off", "关")
+            : noDepth ? Settings.Say("the server takes none", "服务器不收") : depth.Trouble;
 
         static double NowMs => System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0
             / System.Diagnostics.Stopwatch.Frequency;
@@ -303,7 +312,7 @@ namespace Darkroom
             for (int i = markers.childCount - 1; i >= 0; i--) Destroy(markers.GetChild(i).gameObject);
         }
 
-        static bool CamerasAllowed()
+        internal static bool CamerasAllowed()
         {
             foreach (string permission in CameraPermissions)
             {
@@ -449,6 +458,8 @@ namespace Darkroom
             freshAt = NowMs;
             sendAfter = 0.0;
             numbers[0] = numbers[1] = 0;
+            noDepth = false;
+            DepthSent = 0;
             headGiven = headMissed = 0;
             lastStamp[0] = lastStamp[1] = 0.0;
             photoAt = 0.0;
@@ -471,6 +482,7 @@ namespace Darkroom
                 markers.SetPositionAndRotation(room.GetColumn(3), room.rotation);
             }
             NotePose();
+            if (depth != null) depth.Wanted = State == Phase.Scanning || Adding || asking;
             if (Menu.IsOpen) heldUntil = NowMs + 1200.0;
             Transform eyes = Camera.main != null ? Camera.main.transform : null;
             // In a scan too, only a view that is not photographed already.
@@ -492,7 +504,8 @@ namespace Darkroom
             Send();
             AddPath();
             Flash();
-            bool idle = taken.Count == 0 && encoding == 0 && waiting.Count == 0 && sending.Count == 0;
+            bool idle = taken.Count == 0 && encoding == 0 && waiting.Count == 0 && sending.Count == 0
+                && (depth == null || depth.Reading == 0);
             if (State == Phase.Sending && idle) SendPath();
             if (State == Phase.Preparing)
             {
@@ -783,6 +796,26 @@ namespace Darkroom
             double takenAt = NowMs - AgeMs(image.timestamp);
             taken.Enqueue((side, image, State != Phase.Scanning, takenAt, HeadAt(takenAt)));
             if (side == 0) Mark();
+            if (side == 0 && depth != null && !noDepth) TakeDepth(takenAt);
+        }
+
+        /// <summary>
+        /// With a photo, how far off the room is where the depth sensor reaches (Depth):
+        /// points, sent as the photo is and under its moment. The server puts new
+        /// Gaussians at those distances, and where there are none at what the two cameras
+        /// measure, as before.
+        /// </summary>
+        void TakeDepth(double takenAt)
+        {
+            bool more = State != Phase.Scanning;
+            int taking = generation;
+            string query = string.Format(CultureInfo.InvariantCulture, "/scan/depth?id={0}&t={1:F3}", scanId, takenAt);
+            depth.Capture(points =>
+            {
+                if (taking != generation) return; // its scan was given up meanwhile
+                if (more ? !Adding : State == Phase.Idle) return;
+                waiting.Enqueue(new Photo { query = query, jpeg = points, more = more, generation = taking, depth = true });
+            });
         }
 
         void ConvertOne()
@@ -936,15 +969,23 @@ namespace Darkroom
                     photo.tries = 0;
                     waiting.Enqueue(photo);
                 }
+                else if (photo.depth && request.responseCode >= 400 && request.responseCode < 500)
+                {
+                    // A server that takes no depth, or not this: no more is sent to it,
+                    // and the photos go as they always did.
+                    if (!noDepth) Debug.LogWarning($"[darkroom] the server takes no depth ({request.responseCode} {said.Trim()}): none is sent");
+                    noDepth = true;
+                }
                 else if (refused)
                 {
-                    if (!photo.more) Lost++;
+                    if (!photo.more && !photo.depth) Lost++;
                     Debug.LogWarning($"[darkroom] the server refused a photo, which is not sent again: {said.Trim()}");
                 }
                 else if (request.result == UnityWebRequest.Result.Success || request.responseCode == 400)
                 {
                     if (Note.StartsWith("the server cannot", StringComparison.Ordinal)) Note = "";
-                    if (photo.more)
+                    if (photo.depth) DepthSent++; // not a photo: counted by itself
+                    else if (photo.more)
                     {
                         MoreSent++;
                         moreUntil = NowMs + PieceForMs; // its pose comes with a piece of path
@@ -967,7 +1008,7 @@ namespace Darkroom
                     }
                     else
                     {
-                        if (!photo.more) Lost++;
+                        if (!photo.more && !photo.depth) Lost++;
                         Debug.LogWarning($"[darkroom] a photo was not sent after {Tries} tries:"
                             + $" {request.responseCode} {request.error}");
                     }
@@ -979,7 +1020,8 @@ namespace Darkroom
             {
                 Photo photo = waiting.Dequeue();
                 photo.tries++;
-                var request = viewer.Stream.Request(photo.query, "POST", photo.jpeg, "image/jpeg");
+                var request = viewer.Stream.Request(photo.query, "POST", photo.jpeg,
+                    photo.depth ? "application/octet-stream" : "image/jpeg");
                 request.downloadHandler = new DownloadHandlerBuffer();
                 request.timeout = 120;
                 request.SendWebRequest();

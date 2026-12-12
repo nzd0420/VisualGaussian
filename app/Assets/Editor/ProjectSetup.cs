@@ -85,12 +85,13 @@ namespace Darkroom.EditorTools
                 // Anchors keep a scan on the real room when the headset moves its
                 // coordinates under it (Room.cs).
                 // HeadTrack is the app's own: the head at a photo's moment (HeadTrack.cs).
+                // Occlusion is how the depth sensor's map is had (Depth.cs).
                 if (type == "MetaQuestFeature" || type == "OculusTouchControllerProfile"
                     || type == "MetaQuestTouchPlusControllerProfile"
                     || type == "ARSessionFeature" || type == "ARCameraFeature"
                     || type == "OpenXRCompositionLayersFeature"
                     || type == "BoundaryVisibilityFeature" || type == "ARAnchorFeature"
-                    || type == "HeadTrack")
+                    || type == "HeadTrack" || type == "AROcclusionFeature")
                 {
                     feature.enabled = true;
                     EditorUtility.SetDirty(feature);
@@ -145,6 +146,9 @@ namespace Darkroom.EditorTools
             // Passthrough: the real room shows wherever the picture is transparent.
             new GameObject("AR Session").AddComponent<ARSession>();
             var cameraManager = head.AddComponent<ARCameraManager>();
+            // The depth sensor, off until photos are taken and the wearer has allowed it.
+            var occlusion = head.AddComponent<AROcclusionManager>();
+            occlusion.enabled = false;
 
             var viewer = new GameObject("Darkroom").AddComponent<DarkroomViewer>();
             var viewerFields = new SerializedObject(viewer);
@@ -193,6 +197,13 @@ namespace Darkroom.EditorTools
             var markerMaterial = new Material(AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Marker.shader"));
             AssetDatabase.CreateAsset(markerMaterial, "Assets/Darkroom/Marker.mat");
             scannerFields.FindProperty("markerMaterial").objectReferenceValue = markerMaterial;
+            var depth = viewer.gameObject.AddComponent<Depth>();
+            var depthFields = new SerializedObject(depth);
+            depthFields.FindProperty("occlusion").objectReferenceValue = occlusion;
+            depthFields.FindProperty("shader").objectReferenceValue =
+                AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/DepthRead.shader");
+            depthFields.ApplyModifiedPropertiesWithoutUndo();
+            scannerFields.FindProperty("depth").objectReferenceValue = depth;
             scannerFields.ApplyModifiedPropertiesWithoutUndo();
             hudFields.FindProperty("controls").objectReferenceValue = controls;
             hudFields.FindProperty("scanner").objectReferenceValue = scanner;

@@ -28,10 +28,12 @@ to tell their distance by, and what is built from them hangs in the air. Each
 goes to the server with the piece of the head's path around it; the server gives it its
 pose in the scan's own coordinates and adds it to the run in progress. Where the photo
 sees nothing built yet, or sees the wrong thing (the room behind a wall that is not built
-yet), new Gaussians are started along its rays, at the distance the headset's two
-cameras measure between them: the photo is compared with the one the other camera took
-at the same moment, 6 cm to the side, and a bare wall takes the distance of the nearest
-edge that can be measured. Every photo to train on makes the run 60
+yet), new Gaussians are started along its rays. How far along: within a few metres, as far as
+the headset's depth sensor measured there (Depth, below); past that, as far as the
+headset's two cameras measure between them: the photo is compared with the one the other
+camera took at the same moment, 6 cm to the side. What is too far off to tell that way,
+where the two photos show it in the same place, is put 30 m away, and a bare wall out of
+the sensor's reach takes the distance of the nearest edge that can be measured. Every photo to train on makes the run 60
 steps longer and is owed one and a half times as many Gaussians as a photo of the scan
 has, and not more than 2,000: with 300,000 set and 240 photos to train on in the scan,
 1,875 a photo. The Gaussians started for a photo move at 30% of the rate a run starts
@@ -45,6 +47,22 @@ room already scanned takes almost nothing, and standing in one place takes nothi
 however much you look round: a place is photographed by walking in it. It works after the run has finished too: it is taken up again. "Add photos
 as I walk on" in the menu turns it off and on, and the status panel counts the photos
 added. A server from before this was written is noticed and simply not sent any.
+
+**Depth.** From app 2.0 the photos of each moment go with what the headset's depth
+sensor measured at that moment: a grid of 64 by 64 points of the left eye's depth map,
+those between 0.25 and 8 m off, in the room's coordinates (`Depth.cs`,
+`DepthRead.shader`; 49 kB a moment at the most). The sensor measures what the two cameras
+cannot: a bare wall, a door, a polished floor. It runs only while photos are taken. The
+headset asks leave for it once, as "spatial data" (`com.oculus.permission.USE_SCENE`);
+refused, or on a headset that gives no depth, photos go as they did before, and the
+Depth row of the status panel says why. The server starts the scan from these points,
+in the photos' colours and one to a 3 cm cell, where it used to start from guesses along
+the view rays, and gives each photo added afterwards the distances of the points it
+sees; the two cameras then measure only the parts of the photo the sensor said nothing
+of. Points farther than 4 m from the camera are left to the two cameras. That figure is
+a first value: a scan's summary (`depth_check` in `quest_capture.json`, and the scan's
+status) says how far the sensor and the two cameras agree, under 2 m, from 2 to 4 and
+from 4 to 8, and is what to set it by.
 
 No photo is taken, in a scan or after it, while the menu or a question is open, nor for a
 second after it closes: the hand that points at it is up in front of the cameras, and

@@ -142,6 +142,10 @@ namespace Darkroom
                     rows.Add(Panel.Row.Bar((float)scanner.Photos / Settings.MaxPhotos));
                     rows.Add(Panel.Row.Text(Settings.Say("Sent to the server", "已发到服务器"), $"{scanner.Sent}"));
                     if (scanner.Lost > 0) rows.Add(Panel.Row.Text(Settings.Say("Not sent", "未能发送"), $"{scanner.Lost}", dim: true));
+                    // The depth sensor's captures, or why there are none: the photos go
+                    // either way, and it is as well to know which before walking a place.
+                    if (scanner.DepthSent > 0) rows.Add(Panel.Row.Text(Settings.Say("Depth", "深度"), $"{scanner.DepthSent}"));
+                    else if (scanner.DepthTrouble.Length > 0) rows.Add(Panel.Row.Text(Settings.Say("Depth", "深度"), scanner.DepthTrouble, dim: true));
                     footer = scanner.TooFast ? Settings.Say("Turning too fast: slow down", "转得太快了,慢一点")
                         : scanner.Full ? Settings.Say("Enough photos: pull the trigger", "照片够了,扣扳机结束")
                         : scanner.Held ? Settings.Say("No photos while this is asked", "询问期间不拍照")
