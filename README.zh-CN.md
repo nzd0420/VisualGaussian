@@ -25,7 +25,7 @@ Quest 3: app/ 里的原生 app (Unity)            一台带 NVIDIA 显卡的电�
 
 **扫描。** app 大约每 450 毫秒用两个透视相机各拍一张;头转得比每秒 40 度快时不拍,已经拍过的视角不再拍。同时每一帧记录一次头部位姿。
 
-**从照片到训练场景,不用 COLMAP。** `scripts/webxr_scan.py` 为每张照片算出相机位姿:照片时间戳那一刻的头部位姿,再结合该相机的镜头位置和内参。这些标定数据是头显自己报告的(`scripts/quest_cameras.json`)。结果写成 COLMAP 工作区。整个过程不运行任何运动恢复结构(SfM)。
+**从照片到训练场景,不用 COLMAP。** `scripts/webxr_scan.py` 为每张照片算出相机位姿:照片时间戳那一刻的头部位姿,再结合该相机的镜头位置和内参。这些标定数据是头显自己报告的:app 从它所在的那台头显上读出来,随每张照片发送(`scripts/quest_cameras.json` 是我们那台的,给不带这些数据的发送方用)。结果写成 COLMAP 工作区。整个过程不运行任何运动恢复结构(SfM)。
 
 **原位出现,不需要对齐。** 位姿来自之后用于显示的同一套追踪,所以训练出的高斯本来就在观看端的坐标系里。它们出现在真实物体所在的位置,大小也是真实的。头显有时会整体移动自己的坐标系(认出一个去过的地方,或把两张地图接起来时),所以开始扫描时建一个空间锚点,把场景固定在真实房间上。
 
@@ -134,6 +134,7 @@ git config core.hooksPath scripts/hooks
 app/                    头显 app,一个 Unity 工程
   Assets/Darkroom/      Scanner.cs:扫描,以及行走时补拍的照片
                         Depth.cs、DepthRead.shader:深度传感器量到的东西,随每张照片发出
+                        LensPose.cs:每个相机在这台头显里的位置
                         Pairing.cs:头显和哪台电脑配合,从二维码里读
                         HeadTrack.cs:照片那一刻头在哪里
                         Room.cs:把场景固定在房间上的空间锚点
@@ -158,7 +159,7 @@ server/
 scripts/
   dev_proxy.py          接收扫描、转发 /api、检查访问令牌、提供网页版
   webxr_scan.py         照片和头部位姿 -> COLMAP 工作区 -> 启动训练
-  quest_cameras.json    我们那台 Quest 3 的镜头标定
+  quest_cameras.json    我们那台 Quest 3 的镜头标定,给没带标定的照片用
   run_local.py          在同一台电脑上启动两个服务
   always_on.py          在 Windows 上让 run_local.py --public 一直运行并保持最新
   pair_code.py          头显绑定电脑用的二维码

@@ -548,6 +548,7 @@ def topup(folder: Path):
     summary = webxr_scan.build_workspace(webxr_scan.CAPTURES / scan_id, folder / "again",
                                          scans.calibration, scans.latency_ms)
     check(summary["frames"] == 32 and summary["dropped"] == 0, "the scan built again has every photo")
+    check(summary["lens_pose"] == "calibration file", "a scan sent without lens poses uses the calibration file")
     check(summary["points_from"] == "random" and summary["points"] == 40000 and summary["points_sensed"] == 0,
           "and, having brought no depth, its first points by guess")
     # A photo taken where the path has a gap is dropped; one the path never reaches waits.
@@ -696,6 +697,50 @@ def sensor(folder: Path):
     upstream.server.shutdown()
 
 
+def lens_pose(folder: Path):
+    """Where a camera sits in the head: the headset's own numbers, when it sends them."""
+    webxr_scan.CAPTURES, webxr_scan.SCENES = folder / "captures-lens", folder / "scenes-lens"
+    scans = Scans("127.0.0.1", 9, ssh_host="", remote_dir="")
+    intrinsics = {"fx": 868.0, "fy": 869.5, "cx": 644.3, "cy": 477.1}
+    filed = scans.calibration["left"]
+    for bad in (([0.0, 0.0], filed["rotation"]), (filed["translation"], [0.0, 0.0, 0.0, 0.5]),
+                ([0.3, 0.0, 0.0], filed["rotation"]), ([float("nan"), 0.0, 0.0], filed["rotation"]),
+                (filed["translation"], [1.0, 0.0, 0.0])):
+        try:
+            webxr_scan.checked_pose(*bad)
+            check(False, "a lens pose that cannot be one is refused")
+        except ValueError:
+            check(True, "a lens pose that cannot be one is refused")
+    same = webxr_scan.checked_pose([str(value) for value in filed["translation"]],
+                                   [str(value) for value in filed["rotation"]])
+    plain, sent = Lens(filed, 1280, 960, intrinsics), Lens(filed, 1280, 960, intrinsics, same)
+    check(close(plain.R_head, sent.R_head, 1e-12) and close(plain.t_head, sent.t_head, 1e-12),
+          "the numbers of the calibration file, sent by a headset, give the same camera")
+    check(plain.pose_from == "calibration file" and sent.pose_from == "headset", "and each says where its pose is from")
+    # Another headset: its camera 3 mm further out and turned two degrees more.
+    half = math.radians(2.0) / 2
+    turn = np.array([0.0, math.sin(half), 0.0, math.cos(half)])
+    x, y, z, w = filed["rotation"]
+    a, b, c, d = turn
+    turned = [w * a + x * d + y * c - z * b, w * b - x * c + y * d + z * a, w * c + x * b - y * a + z * d,
+              w * d - x * a - y * b - z * c]
+    moved = [filed["translation"][0] - 0.003, *filed["translation"][1:]]
+    other = Lens(filed, 1280, 960, intrinsics, webxr_scan.checked_pose(moved, turned))
+    head = (np.eye(3), np.array([0.2, 1.5, -0.4]))
+    (R0, C0), (R1, C1) = plain.pose(*head), other.pose(*head)
+    check(close(np.linalg.norm(C1 - C0), 0.003, 1e-9), "another headset's camera is where that headset says")
+    angle = math.degrees(math.acos(min(1.0, (np.trace(R0.T @ R1) - 1) / 2)))
+    check(close(angle, 2.0, 1e-6), "and looks where it says")
+    scans.add_frame("scan-lens", "left", 0, 0.0, 1280, 960, b"x", intrinsics, None, same)
+    scans.add_frame("scan-lens", "left", 1, 450.0, 1280, 960, b"x", intrinsics)
+    records = [json.loads(line) for line in
+               (webxr_scan.CAPTURES / "scan-lens" / "frames.jsonl").read_text().splitlines()]
+    check(webxr_scan.sent_pose(records[0]) == same and webxr_scan.sent_pose(records[1]) is None,
+          "a photo is kept with the lens pose it came with, or with none")
+    check(webxr_scan.first_points({"points_from": "random", "lens_pose": "headset"})["lens_pose"] == "headset",
+          "and the scan's status says which was used")
+
+
 def main():
     schedule()
     sampler()
@@ -707,6 +752,7 @@ def main():
     try:
         topup(folder)
         sensor(folder)
+        lens_pose(folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print(f"growth check: {checks} checks passed")

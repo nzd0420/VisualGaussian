@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 
 import re
 
-from webxr_scan import Scans, lens_in_head, photo_poses, read_poses, settings
+from webxr_scan import Scans, checked_pose, lens_in_head, photo_poses, read_poses, settings
 
 ROOT = (Path(__file__).resolve().parent.parent / "viewer").resolve()
 RECORDINGS = (Path(__file__).resolve().parent.parent / "recordings").resolve()
@@ -531,9 +531,18 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                     given = {key: float(query[key]) for key in ("fx", "fy", "cx", "cy") if key in query}
                     # And one that asked the headset where the head was at that moment.
                     head = [float(value) for value in query["head"].split(",")] if "head" in query else None
+                    # And one that knows where the camera sits in its own headset.
+                    # Numbers that cannot be a lens pose are left out, and the photo is taken
+                    # with the calibration file's, as one sent without them is.
+                    seat = None
+                    if "lt" in query and "lr" in query:
+                        try:
+                            seat = checked_pose(query["lt"].split(","), query["lr"].split(","))
+                        except ValueError:
+                            pass
                     scans.add_frame(query["id"], query["side"], int(query["n"]), float(query["t"]),
                                     int(query["w"]), int(query["h"]), body,
-                                    given if len(given) == 4 else None, head)
+                                    given if len(given) == 4 else None, head, seat)
                 elif url.path == "/scan/depth":
                     scans.add_depth(query["id"], float(query["t"]), body)
                 elif url.path == "/scan/path":

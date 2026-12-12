@@ -1,7 +1,7 @@
 # Builds darkroom-backend.exe, the training server as one program for Windows
 # (launcher/darkroom_backend.py), and tries its first-run setup on the build machine.
 #
-# Runs when the launcher or this file changes, when asked for by hand (Actions, Run
+# Runs when the launcher, the server's code (which travels inside the exe) or this file changes, when asked for by hand (Actions, Run
 # workflow), and for a version tag, whose release then gets the exe.
 name: Darkroom Backend for Windows
 
@@ -10,6 +10,9 @@ on:
     branches: [main]
     paths:
       - "launcher/**"
+      - "server/**"
+      - "scripts/**"
+      - "viewer/**"
       - ".github/workflows/backend-exe.yml"
     tags: ["v*"]
   workflow_dispatch:

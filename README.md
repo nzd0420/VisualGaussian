@@ -41,8 +41,9 @@ and notes the head's pose on every frame.
 
 **From photos to a training scene, without COLMAP.** `scripts/webxr_scan.py` gives each
 photo its camera pose: the head's pose at the photo's timestamp, combined with that
-camera's lens position and intrinsics, which the headset itself reports
-(`scripts/quest_cameras.json`). The result is written as a COLMAP workspace. No
+camera's lens position and intrinsics, which the headset itself reports: the app reads
+them from the headset it runs on and sends them with each photo
+(`scripts/quest_cameras.json` holds those of ours, for a sender that gives none). The result is written as a COLMAP workspace. No
 structure-from-motion step runs at any point.
 
 **In place, with nothing to line up.** The poses come from the same tracking that later
@@ -209,6 +210,7 @@ git config core.hooksPath scripts/hooks
 app/                    the headset app, a Unity project
   Assets/Darkroom/      Scanner.cs: the scan and the photos added on a walk
                         Depth.cs, DepthRead.shader: what the depth sensor measures, with each photo
+                        LensPose.cs: where each camera sits in this headset
                         Pairing.cs: which computer the headset works with, read from a QR code
                         HeadTrack.cs: where the head was at a photo's own moment
                         Room.cs: the spatial anchors that hold the scene on the room
@@ -234,7 +236,7 @@ server/
 scripts/
   dev_proxy.py          receives scans, forwards /api, checks the access token, serves the web viewer
   webxr_scan.py         photos and head poses -> COLMAP workspace -> start training
-  quest_cameras.json    lens calibration of our Quest 3
+  quest_cameras.json    lens calibration of our Quest 3, for photos sent without their own
   run_local.py          run both servers on one computer
   always_on.py          keep run_local.py --public running on Windows, and up to date
   pair_code.py          the QR code a headset is paired with a computer by

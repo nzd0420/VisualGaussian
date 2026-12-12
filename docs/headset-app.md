@@ -111,8 +111,13 @@ view that is photographed already: standing still takes nothing until the head h
 0.1 m or turned 10 degrees), and the head's
 pose on every frame. Unity's OpenXR Meta package gives the pictures, their intrinsics and
 their timestamps but no camera pose, which is why the pose again comes from the head's
-path and the lens positions in `scripts/quest_cameras.json`. The app sends each photo's
-intrinsics with it; the head poses go out in WebXR's axes, with z flipped from Unity's.
+path and the lens positions. Those differ a little from one headset to the next, so the
+app asks Android for its own headset's (the lens pose of its two cameras, `LensPose.cs`)
+and sends them with each photo, as it sends the photo's intrinsics; a photo without them
+gets those of our headset, in `scripts/quest_cameras.json`, and the scan's status says
+which were used (`lens_pose`). On our headset the two should be the same numbers, the
+file having been read from the same place over adb; that the app reads them has not been
+tried on a headset yet. The head poses go out in WebXR's axes, with z flipped from Unity's.
 Photos are taken whatever the link is doing and sent behind, each tried up to eight times
 with a pause after a failure, so a link that is down for a while loses nothing. Of the
 head's path only the poses around each photo are sent: every pose of a ten-minute scan was

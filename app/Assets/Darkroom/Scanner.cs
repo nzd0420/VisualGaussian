@@ -851,6 +851,10 @@ namespace Darkroom
                         lens.focalLength.x * sx, lens.focalLength.y * sy,
                         lens.principalPoint.x * sx, lens.principalPoint.y * sy);
                 }
+                // And where this camera sits in this headset, which differs from one
+                // headset to the next.
+                string seat = LensPose.Query(side);
+                if (seat != null) query.Append(seat);
                 long began = System.Diagnostics.Stopwatch.GetTimestamp();
                 // The JPEG encoder takes rows bottom first, as Unity's textures are, so the
                 // picture is flipped top to bottom here: MirrorX, a mirror about the x axis.
@@ -875,6 +879,7 @@ namespace Darkroom
                         + (known ? $" focal {lens.focalLength}, centre {lens.principalPoint}, of {lens.resolution};"
                                  : " no intrinsics;")
                         + $" sent as {width}x{height}; converted in {ms:F1} ms; clock: {imageClock}");
+                    if (side == 0) Debug.Log("[darkroom] lens pose: " + LensPose.Said);
                 }
                 if (more) MoreTaken++;
                 else

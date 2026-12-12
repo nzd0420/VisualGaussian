@@ -112,7 +112,8 @@ def slerp(q0, q1, a: float) -> np.ndarray:
 class Lens:
     """One passthrough camera: intrinsics for a given image size, and its pose in the head."""
 
-    def __init__(self, calibration: dict, width: int, height: int, intrinsics: dict | None = None):
+    def __init__(self, calibration: dict, width: int, height: int, intrinsics: dict | None = None,
+                 pose: dict | None = None):
         self.width, self.height = width, height
         if intrinsics:
             # The headset app asks the camera itself for the intrinsics of its pictures.
@@ -129,7 +130,11 @@ class Lens:
             self.fx, self.fy = calibration["fx"] * scale, calibration["fy"] * scale
             self.cx = (calibration["cx"] - crop_x) * scale
             self.cy = (calibration["cy"] - crop_y) * scale
-        t, r = calibration["translation"], calibration["rotation"]
+        # Where the camera sits in the head differs a little from headset to headset. The
+        # app reads its own headset's numbers (Android's lens pose) and sends them with
+        # each photo; without them, those of the headset the project was made with.
+        self.pose_from = "headset" if pose else "calibration file"
+        t, r = (pose["lens_t"], pose["lens_r"]) if pose else (calibration["translation"], calibration["rotation"])
         # Reuses the lens-pose conversion in quest_to_colmap.py, adapted from
         # quest-3d-reconstruction under MIT. See THIRD_PARTY_NOTICES.md.
         self.t_head = np.array([t[0], t[1], -t[2]])
@@ -148,6 +153,25 @@ def sent_intrinsics(record: dict) -> dict | None:
     if all(key in record for key in ("fx", "fy", "cx", "cy")):
         return {key: record[key] for key in ("fx", "fy", "cx", "cy")}
     return None
+
+
+def sent_pose(record: dict) -> dict | None:
+    """Where the camera sits in the head, if the photo's sender said: Android's lens
+    pose, a translation in metres and a rotation (x, y, z, w)."""
+    if "lens_t" in record and "lens_r" in record:
+        return {"lens_t": record["lens_t"], "lens_r": record["lens_r"]}
+    return None
+
+
+def checked_pose(translation, rotation) -> dict:
+    """A lens pose as it was sent, or a ValueError: three and four finite numbers, a
+    camera within 20 cm of the middle of the head, a rotation of length one."""
+    t, r = [float(value) for value in translation], [float(value) for value in rotation]
+    if len(t) != 3 or len(r) != 4 or not all(math.isfinite(value) for value in t + r):
+        raise ValueError("bad lens pose")
+    if math.sqrt(sum(value * value for value in t)) > 0.2 or abs(math.sqrt(sum(value * value for value in r)) - 1) > 0.01:
+        raise ValueError("bad lens pose")
+    return {"lens_t": t, "lens_r": r}
 
 
 class PoseHistory:
@@ -445,7 +469,7 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
         if side not in ids:
             ids[side] = len(ids) + 1
             lenses[ids[side]] = Lens(calibration[side], record["width"], record["height"],
-                                     sent_intrinsics(record))
+                                     sent_intrinsics(record), sent_pose(record))
         if until_ms is not None and record["t"] - latency_ms >= until_ms:
             continue
         own = later[1] if later is not None and record["t"] - latency_ms >= later[0] else latency_ms
@@ -494,6 +518,7 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
     summary = {
         "source": "WebXR scan", "frames": len(frames), "dropped": dropped,
         "latency_ms": latency_ms, "points": int(len(points)), "points_from": seeded,
+        "lens_pose": next(iter(lenses.values())).pose_from if lenses else "",
         "points_sensed": int(sensed),
         "depth_captures": len(captures),
         "coloured_points": int((colours != 128).any(axis=1).sum()),
@@ -523,7 +548,7 @@ def photo_poses(scan_dir: Path, calibration: dict, latency_ms: float, side: str 
         if record["side"] != side:
             continue
         lens = lens or Lens(calibration[side], record["width"], record["height"],
-                            sent_intrinsics(record))
+                            sent_intrinsics(record), sent_pose(record))
         head = head_of(record, history, record["t"] - latency_ms, window_ms, track)
         if head is None:
             continue
@@ -550,7 +575,7 @@ def lens_in_head(calibration: dict, width: int, height: int, side: str = "left")
 def first_points(summary: dict) -> dict:
     """For a scan's status: what its first points were put by, and, on a scan that
     brought depth, how the sensor and the two cameras agree (depth_check)."""
-    said = {"points_from": summary.get("points_from", "")}
+    said = {"points_from": summary.get("points_from", ""), "lens_pose": summary.get("lens_pose", "")}
     if summary.get("depth_check"):
         said["depth"] = summary["depth_check"]
     return said
@@ -600,7 +625,7 @@ class TopUp:
         side = record["side"]
         if side not in self.lenses:
             self.lenses[side] = Lens(self.calibration[side], record["width"], record["height"],
-                                     sent_intrinsics(record))
+                                     sent_intrinsics(record), sent_pose(record))
         return self.lenses[side]
 
     def report(self) -> dict:
@@ -723,14 +748,15 @@ class Scans:
         return CAPTURES / safe
 
     def add_frame(self, scan_id: str, side: str, n: int, t: float, width: int, height: int,
-                  jpeg: bytes, intrinsics: dict | None = None, head: list | None = None):
+                  jpeg: bytes, intrinsics: dict | None = None, head: list | None = None,
+                  lens: dict | None = None):
         # Everything about the photo is checked before anything of it is written: one
         # that is refused leaves no file, so the same photo sent again, corrected, is
         # not taken for one that was already received.
         if side not in ("left", "right"):
             raise ValueError("bad side")
         record = {"side": side, "n": n, "t": t, "width": width, "height": height,
-                  **(intrinsics or {})}
+                  **(intrinsics or {}), **(lens or {})}
         if head is not None:
             # The head at this photo's moment, as the headset tracked it: px, py, pz,
             # qx, qy, qz, qw, as a pose of the path is written.
