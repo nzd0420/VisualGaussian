@@ -64,7 +64,11 @@ PYTHON_VERSION = "3.10"
 TORCH = ["torch==2.4.1", "--index-url", "https://download.pytorch.org/whl/cu124"]
 GSPLAT = ("https://github.com/nerfstudio-project/gsplat/releases/download/v1.5.3/"
           "gsplat-1.5.3%2Bpt24cu124-cp310-cp310-win_amd64.whl")
+# packaging and setuptools are here because gsplat's CUDA backend imports the first, and
+# torch.utils.cpp_extension, which it imports too, the second. Neither wheel asks for them
+# and an environment made by uv has neither: without them training stops at its first render.
 OTHERS = ["numpy<2", "opencv-python", "scikit-learn", "imageio", "tqdm", "pillow", "segno",
+          "packaging", "setuptools",
           "https://github.com/rmbrualla/pycolmap/archive/cc7ea4b7301720ac29287dbe450952511b32125e.zip"]
 GSPLAT_SOURCE = "https://github.com/nerfstudio-project/gsplat/archive/refs/tags/v1.5.3.zip"
 UV = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
