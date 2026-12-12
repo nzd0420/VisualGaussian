@@ -4,6 +4,19 @@
 
 README 的"运行方法"在一台带显卡的电脑上启动两个服务。这里是让它们一直在线、头显在任何网络下都能访问的两种做法:就放在那台电脑上,或者放在租来的 GPU 实例上。
 
+## Windows 上的快捷办法:Darkroom Backend
+
+`darkroom-backend.exe` 做的就是下一节里手动做的事。它由 `.github/workflows/backend-exe.yml` 在 GitHub 的 Windows 机器上用 PyInstaller 从 `launcher/darkroom_backend.py` 构建,服务器的代码打在里面;打版本标签时会附到对应的 Release。在一台带 NVIDIA 显卡、驱动较新的电脑上双击它:
+
+1. **环境,只做一次。** 在 `%LOCALAPPDATA%\Darkroom` 里准备 Python 3.10 环境、CUDA 12.4 的 PyTorch 2.4.1、gsplat 1.5.3 和 README 里列的其它依赖:下载约 3 GB,占用约 6 GB。它从 GitHub 下载 [uv](https://github.com/astral-sh/uv) 来安装这些包,PyTorch 来自 download.pytorch.org,gsplat 的预编译包和 examples 文件夹、pycolmap 来自 GitHub。不需要编译,也不改动电脑上别的东西:删掉那个文件夹就全部移除。
+2. **服务。** 用它自己那份代码启动 `scripts/always_on.py run --no-update`:两个服务,停了会重新拉起,并让 Windows 不休眠。访问令牌在第一次启动时生成,留在那个文件夹里。关掉窗口,服务就停;勾选"开机自动启动"后每次登录都会打开它。
+3. **Tailscale。** 窗口里的"Tailscale 配置教程"列出四步(安装、用自己的账号登录、为 6006 端口打开 Funnel、地址能从外部连通),每完成一步自动打勾,打开 Funnel 有一个按钮。地址是你自己的,重启后不变。
+4. **绑定。** "绑定头显"显示带着这个地址和令牌的二维码。头显 app 对所有电脑都是同一个,用相机读它。
+
+它不会自己更新:新版本就是一个新的 exe,环境和扫描过的东西都保留。如果 6006 端口上已经有一个不是它自己启动的后端,它不会去动,窗口里会说明:先把那个停掉(如果设置过开机启动,运行 `python scripts/always_on.py uninstall`)。
+
+窗口的逻辑在 Mac 上用假状态走过一遍;工作流会在 GitHub 的 Windows 机器(没有 NVIDIA 显卡)上构建 exe 并试跑首次安装。这个程序还没有在带 NVIDIA 显卡的电脑上运行过。
+
 ## 只用一台电脑,常开,任何网络都能访问
 
 一台带 NVIDIA 显卡的电脑(环境按 README 装好)可以一直开着,头显在任何 Wi-Fi 下都通过同一个固定的 HTTPS 地址访问它。[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) 把本机的一个端口发布成 `https://<电脑名>.<tailnet>.ts.net`,证书是 Quest 浏览器信任的。安装 Tailscale 并登录,然后像在云实例上一样启动两个服务(见下一节):

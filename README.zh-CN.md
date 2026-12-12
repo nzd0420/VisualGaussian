@@ -78,9 +78,11 @@ Quest 3: app/ 里的原生 app (Unity)            一台带 NVIDIA 显卡的电�
 
 ## 运行方法
 
-两样东西:后端,跑在一台带 NVIDIA 显卡的电脑上;app,装在 Quest 3 上。
+两样东西:后端,跑在一台带 NVIDIA 显卡的电脑上;app,装在 Quest 3 上。app 构建时不认识任何电脑:它通过看电脑上显示的二维码绑定到那台电脑,以后在菜单里用同样的办法换绑到另一台。
 
-**后端。** 已在 Windows 11 + RTX 4060 笔记本显卡上跑通。gsplat 有 Python 3.10、PyTorch 2.4 的 Windows 预编译包,不需要编译:
+**Windows 上的快捷办法。** `darkroom-backend.exe` 把后端做成了一个程序(`launcher/`;由 GitHub 工作流构建,每个版本的 Release 里和 `darkroom.apk` 放在一起)。在带 NVIDIA 显卡的电脑上双击它:第一次会下载它自己的 Python 环境、PyTorch 和 gsplat(下载约 3 GB,占用约 6 GB,放在 `%LOCALAPPDATA%\Darkroom`);之后它启动两个服务并保持运行,带你用自己的账号配置 [Tailscale Funnel](https://tailscale.com/kb/1223/funnel),检查地址能从外部连通,并在"绑定头显"里显示配对二维码。给头显装上 `darkroom.apk`,打开,看向二维码即可。
+
+**手动搭后端。** 已在 Windows 11 + RTX 4060 笔记本显卡上跑通。gsplat 有 Python 3.10、PyTorch 2.4 的 Windows 预编译包,不需要编译:
 
 ```bash
 conda create -n darkroom python=3.10
@@ -112,16 +114,15 @@ ACCESS_TOKEN=... python3 scripts/synthetic_scan.py https://<它的地址>
 **app。** 需要 Unity 6000.6.9f1,头显开着开发者模式并用数据线连上:
 
 ```bash
-cp app/Assets/Resources/darkroom.example.json app/Assets/Resources/darkroom.json   # 然后填上地址和令牌
 UNITY=/Applications/Unity/Hub/Editor/6000.6.9f1/Unity.app/Contents/MacOS/Unity
 $UNITY -batchmode -projectPath app -buildTarget Android -quit -executeMethod Darkroom.EditorTools.ProjectSetup.Configure
 $UNITY -batchmode -projectPath app -buildTarget Android -executeMethod Darkroom.EditorTools.ProjectSetup.BuildAndroid
 adb install -r app/Build/darkroom.apk
 ```
 
-第一条 Unity 命令把工程配置成 Quest 构建(OpenXR、Vulkan、场景),只需要一次;第二条打出 APK。app 每秒记一次它的数字:`adb logcat -s Unity | grep darkroom`。
+第一条 Unity 命令把工程配置成 Quest 构建(OpenXR、Vulkan、场景),只需要一次;第二条打出 APK。APK 里不带任何地址和令牌:第一次打开时它用头显的左相机找配对二维码,读到后记住;菜单里的"电脑"可以重新找一个。手动启动的后端用 `python scripts/pair_code.py` 显示二维码(需要 `pip install segno`)。app 每秒记一次它的数字:`adb logcat -s Unity | grep darkroom`。
 
-**你自己的地址和令牌不进 git。** `scripts/local.env` 和 `app/Assets/Resources/darkroom.json` 都不被跟踪。在要推送的克隆里,打开那个拒绝带着它们推送的钩子:
+**你自己的地址和令牌不进 git。** `scripts/local.env` 和 `app/darkroom.json`(只给 Unity 编辑器用的服务器地址,编辑器里没有相机可以扫码)都不被跟踪。配对二维码里也有令牌:不要把它的照片发到网上。在要推送的克隆里,打开那个拒绝带着它们推送的钩子:
 
 ```bash
 git config core.hooksPath scripts/hooks
@@ -132,6 +133,8 @@ git config core.hooksPath scripts/hooks
 ```text
 app/                    头显 app,一个 Unity 工程
   Assets/Darkroom/      Scanner.cs:扫描,以及行走时补拍的照片
+                        Depth.cs、DepthRead.shader:深度传感器量到的东西,随每张照片发出
+                        Pairing.cs:头显和哪台电脑配合,从二维码里读
                         HeadTrack.cs:照片那一刻头在哪里
                         Room.cs:把场景固定在房间上的空间锚点
                         LsplStream.cs:帧流;ServerStatus.cs:训练的状态
@@ -142,9 +145,13 @@ app/                    头显 app,一个 Unity 工程
                         Controls.cs:按键和渐变;Backdrop.shader:黑场
                         Hud.cs:状态面板;Menu.cs:菜单、设置和询问;Settings.cs
                         Panel.cs、Panel.shader:带背景的文字面板
+  Assets/Plugins/       zxing.dll:读二维码的 ZXing.Net
   Assets/Editor/        ProjectSetup.cs:从命令行配置成 Quest 构建并打包
+                        PairingCheck.cs:不用头显检查二维码识别
                         StreamCapture.cs:app_check.py 背后的命令行自检
                         PanelPreview.cs:不用头显生成面板的预览图
+launcher/
+  darkroom_backend.py   把后端做成一个 Windows 程序:环境、服务、Tailscale、配对二维码
 server/
   live_server.py        训练循环、帧打包、推流、录制、HTTP API
   growth.py             边训练边长大的场景:不需要 GPU 的部分
@@ -154,6 +161,7 @@ scripts/
   quest_cameras.json    我们那台 Quest 3 的镜头标定
   run_local.py          在同一台电脑上启动两个服务
   always_on.py          在 Windows 上让 run_local.py --public 一直运行并保持最新
+  pair_code.py          头显绑定电脑用的二维码
   synthetic_scan.py     向运行中的服务器发送一次光线追踪合成的扫描:不用头显的自检
   growth_check.py       growth.py 的检查,任何装了 numpy 的电脑都能跑
   app_check.py          在 Unity 编辑器里对着一台服务器运行 app 的渲染器

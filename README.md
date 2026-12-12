@@ -102,8 +102,8 @@ More on each of these:
 | Menu button (left controller) | Open and close the menu |
 
 A status panel low in the view says what is going on and how far it has got. The menu has
-everything the buttons do, a table-top hologram of the scene, a connection check and the
-settings: training steps, the most Gaussians, the most photos in a scan, how sharp the
+everything the buttons do, a table-top hologram of the scene, a connection check, which
+computer the headset is paired with, and the settings: training steps, the most Gaussians, the most photos in a scan, how sharp the
 picture may be, and English or Chinese. Nothing that ends a task happens on one press:
 finishing a scan, starting over, resetting and leaving each ask first.
 
@@ -126,9 +126,21 @@ again at the pace they were taken (`POST /scan/again`), with the settings as the
 
 ## Run it
 
-Two things: the backend, on a computer with an NVIDIA GPU, and the app, on a Quest 3.
+Two things: the backend, on a computer with an NVIDIA GPU, and the app, on a Quest 3. The
+app is built knowing no computer: it is paired with one by looking at a QR code that the
+computer shows, and paired with another the same way, from its menu.
 
-**The backend.** Tested on Windows 11 with an RTX 4060 Laptop GPU. gsplat has prebuilt
+**The quick way, on Windows.** `darkroom-backend.exe` is the backend as one program
+(`launcher/`; a GitHub workflow builds it, and a version's release carries it beside
+`darkroom.apk`). Double-click it on a computer with an NVIDIA card. The first time it
+downloads a Python environment of its own with PyTorch and gsplat (3 GB to download, 6 GB
+on disk, in `%LOCALAPPDATA%\Darkroom`). Then it starts both servers and keeps them
+running, walks you through setting up [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
+with an account of your own, checks that the address is reached from outside, and shows
+the pairing code under "Pair a headset". Install `darkroom.apk` on the headset, open it,
+and look at the code.
+
+**The backend by hand.** Tested on Windows 11 with an RTX 4060 Laptop GPU. gsplat has prebuilt
 Windows wheels for Python 3.10 and PyTorch 2.4, so nothing is compiled:
 
 ```bash
@@ -157,7 +169,8 @@ The first run makes an access token and writes it to `scripts/local.env` as
 token. It is one token for one user: there is a single training run at a time, and
 whoever has the token sees every scan. [docs/deployment.md](docs/deployment.md) has the
 rest: starting it at every login, restarting it after a crash, taking new commits by
-itself, and running it on a rented GPU instance instead.
+itself, and running it on a rented GPU instance instead. For a backend started this way,
+`python scripts/pair_code.py` shows the pairing code (`pip install segno`).
 
 To check a running backend without a headset, send it a ray-traced scan through the same
 upload, conversion, training and frame-stream path:
@@ -169,7 +182,6 @@ ACCESS_TOKEN=... python3 scripts/synthetic_scan.py https://<its address>
 **The app.** With Unity 6000.6.9f1 and the headset on a cable, in developer mode:
 
 ```bash
-cp app/Assets/Resources/darkroom.example.json app/Assets/Resources/darkroom.json   # then fill in the address and the token
 UNITY=/Applications/Unity/Hub/Editor/6000.6.9f1/Unity.app/Contents/MacOS/Unity
 $UNITY -batchmode -projectPath app -buildTarget Android -quit -executeMethod Darkroom.EditorTools.ProjectSetup.Configure
 $UNITY -batchmode -projectPath app -buildTarget Android -executeMethod Darkroom.EditorTools.ProjectSetup.BuildAndroid
@@ -177,11 +189,14 @@ adb install -r app/Build/darkroom.apk
 ```
 
 The first Unity command sets the project up for a Quest (OpenXR, Vulkan, the scene) and
-is needed once; the second writes the APK. The app logs its numbers once a second:
-`adb logcat -s Unity | grep darkroom`.
+is needed once; the second writes the APK. No address or token is built into it: the
+first time it is opened it looks for a pairing code through the headset's left camera, and
+keeps what it reads. "Computer" in its menu looks for another. The app logs its numbers
+once a second: `adb logcat -s Unity | grep darkroom`.
 
 **Your own address and token stay out of git.** `scripts/local.env` and
-`app/Assets/Resources/darkroom.json` are not tracked. In a clone you push from, turn on
+`app/darkroom.json` (the server for the Unity editor, where there is no camera to read a
+code with) are not tracked. A pairing code holds the token too: do not post a picture of one. In a clone you push from, turn on
 the hook that refuses a push carrying either of them:
 
 ```bash
@@ -193,6 +208,8 @@ git config core.hooksPath scripts/hooks
 ```text
 app/                    the headset app, a Unity project
   Assets/Darkroom/      Scanner.cs: the scan and the photos added on a walk
+                        Depth.cs, DepthRead.shader: what the depth sensor measures, with each photo
+                        Pairing.cs: which computer the headset works with, read from a QR code
                         HeadTrack.cs: where the head was at a photo's own moment
                         Room.cs: the spatial anchors that hold the scene on the room
                         LsplStream.cs: the frame stream; ServerStatus.cs: the run's state
@@ -204,9 +221,13 @@ app/                    the headset app, a Unity project
                         Controls.cs: the buttons and the fade; Backdrop.shader: the black
                         Hud.cs: the status panel; Menu.cs: the menu, the settings and the
                         questions; Settings.cs; Panel.cs, Panel.shader: text on a background
+  Assets/Plugins/       zxing.dll: ZXing.Net, which reads the QR code
   Assets/Editor/        ProjectSetup.cs: set up for a Quest and build, from the command line
+                        PairingCheck.cs: the check of the QR reading, without a headset
                         StreamCapture.cs: the command-line check behind app_check.py
                         PanelPreview.cs: a picture of the panels, without a headset
+launcher/
+  darkroom_backend.py   the backend as one Windows program: environment, servers, Tailscale, pairing code
 server/
   live_server.py        training loop, frame packing, stream, recorder, HTTP API
   growth.py             a scene that grows while it trains: the parts that need no GPU
@@ -216,6 +237,7 @@ scripts/
   quest_cameras.json    lens calibration of our Quest 3
   run_local.py          run both servers on one computer
   always_on.py          keep run_local.py --public running on Windows, and up to date
+  pair_code.py          the QR code a headset is paired with a computer by
   synthetic_scan.py     send a ray-traced scan to a running server: a check with no headset
   growth_check.py       checks of growth.py, on any computer with numpy
   app_check.py          run the app's renderer in the Unity editor against a server

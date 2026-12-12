@@ -1,0 +1,75 @@
+# Builds darkroom-backend.exe, the training server as one program for Windows
+# (launcher/darkroom_backend.py), and tries its first-run setup on the build machine.
+#
+# Runs when the launcher or this file changes, when asked for by hand (Actions, Run
+# workflow), and for a version tag, whose release then gets the exe.
+name: Darkroom Backend for Windows
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "launcher/**"
+      - ".github/workflows/backend-exe.yml"
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to attach the exe to a tag's release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install what the build needs
+        run: pip install pyinstaller segno
+      - name: Gather the server's code, which travels inside the exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory payload, payload/scripts | Out-Null
+          Copy-Item -Recurse server, viewer payload/
+          Copy-Item scripts/*.py, scripts/*.json, scripts/local.env.example payload/scripts/
+          Get-ChildItem -Recurse payload -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
+          if (Test-Path payload/scripts/local.env) { throw "a local.env must not be packed" }
+      - name: Build the exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed --name darkroom-backend
+          --add-data "payload;payload" --collect-submodules segno
+          launcher/darkroom_backend.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darkroom-backend
+          path: dist/darkroom-backend.exe
+          if-no-files-found: error
+      - name: Try the first-run setup here (this machine has no NVIDIA card)
+        shell: pwsh
+        env:
+          DARKROOM_HOME: ${{ runner.temp }}\darkroom
+        run: |
+          python launcher/darkroom_backend.py --setup --no-card
+          if ($LASTEXITCODE -ne 0) { throw "the setup failed" }
+          & "$env:DARKROOM_HOME\env\Scripts\python.exe" -c "import torch, gsplat, cv2, sklearn, pycolmap, imageio, tqdm, PIL, segno; print('torch', torch.__version__, 'cuda build', torch.version.cuda)"
+          if ($LASTEXITCODE -ne 0) { throw "the environment does not import" }
+          if (-not (Test-Path "$env:DARKROOM_HOME\app\third_party\gsplat\examples\datasets\colmap.py")) { throw "no gsplat examples" }
+          if (-not (Test-Path "$env:DARKROOM_HOME\app\scripts\always_on.py")) { throw "no server code" }
+      - name: Try the servers' own checks in that environment
+        shell: pwsh
+        env:
+          DARKROOM_HOME: ${{ runner.temp }}\darkroom
+        run: |
+          & "$env:DARKROOM_HOME\env\Scripts\python.exe" scripts/growth_check.py
+          if ($LASTEXITCODE -ne 0) { throw "growth_check failed" }
+      - name: Attach the exe to the tag's release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release create $env:GITHUB_REF_NAME --title $env:GITHUB_REF_NAME --generate-notes }
+          gh release upload $env:GITHUB_REF_NAME dist/darkroom-backend.exe --clobber

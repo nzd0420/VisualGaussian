@@ -6,6 +6,39 @@ The README's "Run it" starts the two servers on a computer with a GPU. These are
 ways they have been left running where a headset on any network reaches them: on that
 computer itself, and on a rented GPU instance.
 
+## The quick way on Windows: Darkroom Backend
+
+`darkroom-backend.exe` does what the next section does by hand. It is built from
+`launcher/darkroom_backend.py` by `.github/workflows/backend-exe.yml` (PyInstaller, on
+GitHub's Windows machine), with the server's code inside it; a version tag's release
+carries it. On a computer with an NVIDIA card and a current driver, double-click it:
+
+1. **The environment, once.** In `%LOCALAPPDATA%\Darkroom` it makes a Python 3.10
+   environment with PyTorch 2.4.1 for CUDA 12.4, gsplat 1.5.3 and the other packages of
+   the README: 3 GB to download, 6 GB on disk. It fetches [uv](https://github.com/astral-sh/uv)
+   from its GitHub releases to install them, PyTorch from download.pytorch.org, and
+   gsplat's wheel and examples folder and pycolmap from GitHub. Nothing is compiled, and
+   nothing else on the computer is changed: deleting that folder removes it all.
+2. **The servers.** It starts `scripts/always_on.py run --no-update` from its own copy of
+   the code: both servers, started again when they stop, Windows kept awake. The access
+   token is made on the first start and stays in that folder. Closing the window stops the
+   servers; "Start with Windows" opens the program at every login.
+3. **Tailscale.** The window's "Tailscale setup" lists the four steps (install, sign in
+   with an account of your own, turn Funnel on for port 6006, the address answering from
+   outside), ticks each as it is done, and turns Funnel on at a button. The address is
+   yours, and stays the same across restarts.
+4. **Pairing.** "Pair a headset" shows the QR code with that address and the token. The
+   headset app, which is the same for every computer, reads it through its camera.
+
+It does not update itself: a new version is a new exe, which keeps the environment and
+everything scanned. A backend already running on port 6006 that is not its own is left
+alone, and the window says so: stop that one first (`python scripts/always_on.py uninstall`
+if it was installed to start at login).
+
+The window has been run through with made-up state on a Mac, and the workflow builds the
+exe and tries its first-run setup on GitHub's Windows machine, which has no NVIDIA card.
+The program has not been run on a computer with one yet.
+
 ## On one computer, always on, from any network
 
 A computer with an NVIDIA GPU, set up as in the README, can be left running, with the
