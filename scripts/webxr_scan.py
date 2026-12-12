@@ -261,6 +261,7 @@ def write_colmap(out: Path, lenses: dict, frames: list, points: np.ndarray, colo
 # of a scan that brings depth says how the two agree, nearer and farther: depth_check.)
 DEPTH_REACH_M = 4.0
 DEPTH_NEAR_MS = 300.0  # a capture belongs to a photo taken within this of it
+TWIN_MS = 5.0  # the two cameras' photos of one moment are had this near each other (0.3 to 2.6 ms on a headset)
 
 
 def depth_world(points) -> np.ndarray:
@@ -732,6 +733,7 @@ class Scans:
         self.calibration = json.loads((Path(__file__).with_name("quest_cameras.json")).read_text())
         self.status = {"state": "idle"}
         self.topup: TopUp | None = None  # for the scan that is training, if it takes more photos
+        self.numbers = ("", {})  # a scan's name, and the numbers its photos are kept under (_numbers)
         self.lock = threading.Lock()
 
     def report(self) -> dict:
@@ -746,6 +748,47 @@ class Scans:
         if not safe:
             raise ValueError("bad scan id")
         return CAPTURES / safe
+
+    def _numbers(self, scan_dir: Path) -> dict:
+        """The numbers a scan's photos are kept under, and each one's moment: for each
+        camera, {number: time}. Read from frames.jsonl when another scan is asked about."""
+        lines = scan_dir / "frames.jsonl"
+        if self.numbers[0] != scan_dir.name or not lines.exists():
+            found = {"left": {}, "right": {}}
+            if lines.exists():
+                for line in lines.read_text().splitlines():
+                    if line:
+                        record = json.loads(line)
+                        found[record["side"]][record["n"]] = record["t"]
+            self.numbers = (scan_dir.name, found)
+        return self.numbers[1]
+
+    def _number(self, scan_dir: Path, side: str, n: int, t: float):
+        """The number a photo sent as `n` is kept under, or None for one that has come
+        already (the same camera, the same moment).
+
+        Everything after this takes left_0012.jpg and right_0012.jpg for the two photos
+        of one moment: they are held out together, share a pose's correction, and one is
+        measured against the other for how far off things are. A sender that counts each
+        camera's photos by itself keeps that true only until one camera has a photo the
+        other has not: on a walk of 25 minutes with app 2.1 that happened 159 moments
+        in, and every left photo from there on came under the number of the right photo
+        of the moment before, a second earlier. So the number is the sender's only if it
+        says the truth: a photo taken within TWIN_MS of one of the other camera goes
+        under that one's number, and a photo whose number is already another moment's
+        gets a number of its own.
+        """
+        numbers = self._numbers(scan_dir)
+        mine, other = numbers[side], numbers["right" if side == "left" else "left"]
+        if any(abs(when - t) < 0.0005 for when in mine.values()):
+            return None
+        twin = min(((abs(when - t), number) for number, when in other.items() if abs(when - t) <= TWIN_MS),
+                   default=None)
+        if twin is not None and twin[1] not in mine:
+            return twin[1]
+        if twin is None and n not in mine and n not in other:
+            return n
+        return max([n, *mine, *other]) + 1
 
     def add_frame(self, scan_id: str, side: str, n: int, t: float, width: int, height: int,
                   jpeg: bytes, intrinsics: dict | None = None, head: list | None = None,
@@ -765,8 +808,15 @@ class Scans:
             record["head"] = head
         scan_dir = self._dir(scan_id)
         (scan_dir / "frames").mkdir(parents=True, exist_ok=True)
-        path = scan_dir / "frames" / f"{side}_{n:04d}.jpg"
         with self.lock:
+            # The number it is kept under says which moment it is of (_number), so it is
+            # the sender's only when that is true of it.
+            kept = self._number(scan_dir, side, n, t)
+            if kept is None:
+                raise ValueError(f"photo {side}_{n:04d}.jpg was already received")
+            if kept != n:
+                record["n"], record["sent_as"] = kept, n
+            path = scan_dir / "frames" / f"{side}_{kept:04d}.jpg"
             # The picture and its line in frames.jsonl are written as one: a picture
             # without a line would be a photo nothing knows of and none can replace.
             if path.exists():
@@ -778,6 +828,7 @@ class Scans:
             except OSError:
                 path.unlink(missing_ok=True)
                 raise
+            self._numbers(scan_dir)[side][kept] = t
             topup = self.topup
             if topup is not None and topup.scan_id == scan_dir.name:
                 # A photo for the scan that is training: it waits for its piece of the path.

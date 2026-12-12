@@ -741,6 +741,53 @@ def lens_pose(folder: Path):
           "and the scan's status says which was used")
 
 
+def numbering(folder: Path):
+    """A sender that counts each camera's photos by itself, as app 2.1 did: three moments
+    as they should come, then the right camera has a photo the left has not, and from
+    there on every right photo comes under a number one higher than its twin's."""
+    webxr_scan.CAPTURES, webxr_scan.SCENES = folder / "numbering" / "captures", folder / "numbering" / "scenes"
+    scans = Scans("127.0.0.1", 9, ssh_host="", remote_dir="")
+    scan_id = "scan-numbers"
+    intrinsics = {"fx": 868.0, "fy": 869.5, "cx": 644.3, "cy": 477.1}
+
+    def send(side: str, n: int, t: float):
+        scans.add_frame(scan_id, side, n, t, 1280, 960, f"{side} {t}".encode(), intrinsics)
+
+    for n in range(3):
+        send("left", n, n * 450.0)
+        send("right", n, n * 450.0 + 1.0)
+    send("right", 3, 3 * 450.0 + 1.0)  # the right camera alone
+    for n in range(3, 7):
+        send("left", n, (n + 1) * 450.0)
+        send("right", n + 1, (n + 1) * 450.0 + 1.0)
+    scan = webxr_scan.CAPTURES / scan_id
+    records = [json.loads(line) for line in (scan / "frames.jsonl").read_text().splitlines()]
+    under = {}
+    for record in records:
+        under.setdefault(record["n"], []).append(record)
+    pairs = [both for both in under.values() if len(both) == 2]
+    alone = [one[0] for one in under.values() if len(one) == 1]
+    check(len(records) == 15 and len(pairs) == 7 and all(abs(a["t"] - b["t"]) <= 5.0 and a["side"] != b["side"] for a, b in pairs),
+          "the two photos kept under one number are the two of one moment")
+    check(len(alone) == 1 and alone[0]["side"] == "right" and alone[0]["t"] == 3 * 450.0 + 1.0,
+          "a photo without its twin has a number to itself")
+    check(all((scan / "frames" / f"{r['side']}_{r['n']:04d}.jpg").read_bytes() == f"{r['side']} {r['t']}".encode()
+              for r in records), "and each picture is under the number its line says")
+    check(sum("sent_as" in r for r in records) > 0 and all(r.get("sent_as", r["n"]) is not None for r in records),
+          "the number a photo came with is kept when it was given another")
+    try:
+        send("left", 6, 7 * 450.0)
+        check(False, "a photo sent again is refused though its number was changed")
+    except ValueError:
+        check(len((scan / "frames.jsonl").read_text().splitlines()) == 15, "a photo sent again is refused though its number was changed")
+    again = Scans("127.0.0.1", 9, ssh_host="", remote_dir="")  # the server started again in the middle of a scan
+    again.add_frame(scan_id, "left", 7, 8 * 450.0, 1280, 960, b"left 3600.0", intrinsics)
+    again.add_frame(scan_id, "right", 8, 8 * 450.0 + 1.0, 1280, 960, b"right 3601.0", intrinsics)
+    last = [json.loads(line) for line in (scan / "frames.jsonl").read_text().splitlines()][-2:]
+    check(last[0]["n"] == last[1]["n"] and last[0]["n"] not in under,
+          "and so it is for photos that come after the server has been started again")
+
+
 def main():
     schedule()
     sampler()
@@ -751,6 +798,7 @@ def main():
     folder = Path(tempfile.mkdtemp(prefix="growth-check-"))
     try:
         topup(folder)
+        numbering(folder)
         sensor(folder)
         lens_pose(folder)
     finally:
