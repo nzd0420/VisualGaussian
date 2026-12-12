@@ -59,16 +59,20 @@ namespace Darkroom
         const float LatencyMs = 0f;
         // Without that moment from the headset: what it is on a scan.
         const float AheadMs = 27f;
-        // A picture is taken to be from this long before the app has it. Its own timestamp
-        // is not used for that yet. As the headset gives it (in nanoseconds: the app used
-        // to compare it as seconds, found no clock it fitted, and fell back to this figure)
-        // it says a picture is some 32 ms old, which is what Meta gives for the camera's
-        // delay (20 to 40 ms). But on the one walk the two were set against each other
-        // (2.1, 12 December 2026: scripts/pose_check.py --track over 749 moments), poses
-        // and pictures agreed best with the photos' moments as this figure makes them:
-        // 0.81 degrees between two photos, against 1.0 to 1.1 with them 20 ms later.
-        // Until it is known what moment a timestamp marks, each photo's is written to the
-        // log ("picture stamps") and the moment stays as it was.
+        // When a picture was taken: this long before its own timestamp. The timestamp
+        // (in nanoseconds on this headset: the app used to compare it as seconds, found no
+        // clock it fitted, and took every picture to be 50 ms old) says a picture is some
+        // 32 ms old when the app has it, from 23 to 57. Set against the cameras that
+        // COLMAP works out from the pictures themselves (scripts/refine.py: moment_offset,
+        // a scan of 244 photos, 12 December 2026), the photos were taken 16.0 ms before
+        // their timestamps, known to 0.4; and with their moments taken so, what was left
+        // between the head's path and the pictures was 0.16 degrees, against 0.21 with
+        // every picture taken to be 50 ms old, which was right on the average and 5 ms out
+        // for a photo. What moment of the exposure a timestamp marks is not written
+        // anywhere, and another headset's need not be this one's: the server measures it
+        // again on every scan, and corrects for what it finds (webxr_scan.py: Refining).
+        const float StampLeadMs = 16f;
+        // Without a timestamp that can be read: a picture is from this long before the app has it.
         const float PictureAgeMs = 50f;
 
         // Photos added while the scene trains.
@@ -894,10 +898,10 @@ namespace Darkroom
         void Keep(int side, XRCpuImage image, int number)
         {
             // Its moment, and the head at that moment, while it is still only just past.
-            // The moment is not taken from the picture's timestamp (PictureAgeMs says
-            // why); what the timestamp says is kept beside the photo, for the log.
+            // The moment is the picture's own timestamp's, a little earlier (StampLeadMs
+            // says why); how old the timestamp made it goes with the photo and to the log.
             double stampAge = StampAgeMs(image.timestamp);
-            double takenAt = NowMs - PictureAgeMs;
+            double takenAt = NowMs - (double.IsNaN(stampAge) ? PictureAgeMs : stampAge + StampLeadMs);
             taken.Enqueue((side, image, State != Phase.Scanning, takenAt, HeadAt(takenAt), stampAge, number));
             if (side == 0) Mark();
             if (side == 0 && depth != null && !noDepth) TakeDepth(takenAt);
@@ -940,6 +944,10 @@ namespace Darkroom
                 query.AppendFormat(CultureInfo.InvariantCulture, "/scan/frame?id={0}&side={1}&n={2}&t={3:F3}&w={4}&h={5}",
                     scanId, name, number, takenAt, width, height);
                 if (headAt != null) query.Append("&head=").Append(headAt);
+                // What the camera said of the picture itself, for the server to keep with
+                // it: how old its timestamp made it, and how long it was exposed.
+                if (!double.IsNaN(stampAge)) query.Append("&age=").Append(stampAge.ToString("F2", CultureInfo.InvariantCulture));
+                if (!double.IsNaN(exposureMs)) query.Append("&exp=").Append(exposureMs.ToString("F2", CultureInfo.InvariantCulture));
                 var position = side == 0 ? MetaOpenXRCameraSubsystem.CameraPosition.LeftEye
                     : MetaOpenXRCameraSubsystem.CameraPosition.RightEye;
                 XRCameraIntrinsics lens = default;
@@ -1039,7 +1047,7 @@ namespace Darkroom
                 {
                     Debug.Log($"[darkroom] picture clock: {name}, {age * 1000.0:F0} ms old by its timestamp"
                         + $" ({(nanoseconds ? "given in nanoseconds" : "given in seconds")});"
-                        + $" a picture's moment is taken as {PictureAgeMs:F0} ms before the app has it");
+                        + $" a picture's moment is taken as {StampLeadMs:F0} ms before its timestamp");
                 }
                 imageClock = name;
                 return Math.Max(0.0, age * 1000.0);
@@ -1048,7 +1056,8 @@ namespace Darkroom
             {
                 imageClock = "unknown";
                 Debug.LogWarning($"[darkroom] picture timestamp {stamp:F6} s matches no clock"
-                    + $" (boot {boot:F3}, awake {mono:F3}, calendar {unix:F3})");
+                    + $" (boot {boot:F3}, awake {mono:F3}, calendar {unix:F3});"
+                    + $" a picture's moment is taken as {PictureAgeMs:F0} ms before the app has it");
             }
             return double.NaN;
         }
