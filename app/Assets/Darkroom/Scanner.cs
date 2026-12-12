@@ -59,6 +59,17 @@ namespace Darkroom
         const float LatencyMs = 0f;
         // Without that moment from the headset: what it is on a scan.
         const float AheadMs = 27f;
+        // A picture is taken to be from this long before the app has it. Its own timestamp
+        // is not used for that yet. As the headset gives it (in nanoseconds: the app used
+        // to compare it as seconds, found no clock it fitted, and fell back to this figure)
+        // it says a picture is some 32 ms old, which is what Meta gives for the camera's
+        // delay (20 to 40 ms). But on the one walk the two were set against each other
+        // (2.1, 12 December 2026: scripts/pose_check.py --track over 749 moments), poses
+        // and pictures agreed best with the photos' moments as this figure makes them:
+        // 0.81 degrees between two photos, against 1.0 to 1.1 with them 20 ms later.
+        // Until it is known what moment a timestamp marks, each photo's is written to the
+        // log ("picture stamps") and the moment stays as it was.
+        const float PictureAgeMs = 50f;
 
         // Photos added while the scene trains.
         const float MoreEveryMs = 450f;  // between photos: as often as in a scan at most
@@ -100,14 +111,19 @@ namespace Darkroom
         readonly List<double[]> poses = new List<double[]>();
         // A picture waits here to be converted, one a frame: converting takes a few
         // milliseconds of the main thread, and two at once would cost a frame.
-        readonly Queue<(int side, XRCpuImage image, bool more, double takenAt, string head)> taken
-            = new Queue<(int, XRCpuImage, bool, double, string)>();
+        readonly Queue<(int side, XRCpuImage image, bool more, double takenAt, string head, double stampAge, int number)> taken
+            = new Queue<(int, XRCpuImage, bool, double, string, double, int)>();
+        // What each picture's timestamp says of its age, photo by photo, for the log:
+        // " L12:31.4 R12:31.6", the camera, the photo's number and milliseconds.
+        readonly StringBuilder stamps = new StringBuilder();
+        int stampsNoted;
         // Taking photos does not wait for the link: they queue here and go out behind.
         readonly ConcurrentQueue<Photo> encoded = new ConcurrentQueue<Photo>();
         readonly Queue<Photo> waiting = new Queue<Photo>();
         readonly List<(UnityWebRequest request, Photo photo)> sending = new List<(UnityWebRequest, Photo)>();
         readonly double[] lastStamp = new double[2];
-        readonly int[] numbers = new int[2];
+        int nextNumber;                         // the number the next moment's photos go under
+        readonly int[] photosOf = new int[2];   // photos taken with each camera in this scan
         InputAction trigger;
         UnityWebRequest statusRequest;
         string scanId = "";
@@ -422,6 +438,7 @@ namespace Darkroom
         {
             State = Phase.Sending;
             Debug.Log($"[darkroom] scan {scanId}: {Photos} photos, {poses.Count} poses, {Sent} sent so far");
+            SayStamps();
         }
 
         /// <summary>Give the scan up, wherever it has got to.</summary>
@@ -446,6 +463,8 @@ namespace Darkroom
             ClearMarkers();
             poses.Clear();
             DropTaken();
+            stamps.Clear();
+            stampsNoted = 0;
             waiting.Clear();
             // Photos on their way belong to what is being cleared: one arriving later
             // would be counted for the scan that comes next.
@@ -464,7 +483,8 @@ namespace Darkroom
             Photos = Sent = Lost = 0;
             freshAt = NowMs;
             sendAfter = 0.0;
-            numbers[0] = numbers[1] = 0;
+            nextNumber = 0;
+            photosOf[0] = photosOf[1] = 0;
             noDepth = false;
             DepthSent = 0;
             headGiven = headMissed = 0;
@@ -614,6 +634,7 @@ namespace Darkroom
                       + $" {headShift.magnitude * 1000f:F1} mm)");
                 aheadSaidAt = now;
                 aheadMost = 0f;
+                SayStamps();
             }
             return now + ahead;
         }
@@ -729,23 +750,22 @@ namespace Darkroom
             {
                 if (cameras.TryAcquireLatestStereoCpuImagePair(out var pair))
                 {
-                    Keep(cameras, 0, pair.leftEyeImageCinfo);
-                    Keep(cameras, 1, pair.rightEyeImageCinfo);
+                    bool gotLeft = Fresh(cameras, 0, pair.leftEyeImageCinfo, out XRCpuImage left);
+                    bool gotRight = Fresh(cameras, 1, pair.rightEyeImageCinfo, out XRCpuImage right);
+                    Keep(gotLeft, left, gotRight, right);
                 }
                 if (taken.Count == before)
                 {
                     // When the two cameras' pictures cannot be matched the pair handed out
                     // is the previous one again: ask each camera for its own newest.
-                    if (cameras.TryAcquireLatestCpuImageForPosition(
-                            MetaOpenXRCameraSubsystem.CameraPosition.LeftEye, out var left))
-                    {
-                        Keep(cameras, 0, left);
-                    }
-                    if (cameras.TryAcquireLatestCpuImageForPosition(
-                            MetaOpenXRCameraSubsystem.CameraPosition.RightEye, out var right))
-                    {
-                        Keep(cameras, 1, right);
-                    }
+                    XRCpuImage left = default, right = default;
+                    bool gotLeft = cameras.TryAcquireLatestCpuImageForPosition(
+                            MetaOpenXRCameraSubsystem.CameraPosition.LeftEye, out var leftInfo)
+                        && Fresh(cameras, 0, leftInfo, out left);
+                    bool gotRight = cameras.TryAcquireLatestCpuImageForPosition(
+                            MetaOpenXRCameraSubsystem.CameraPosition.RightEye, out var rightInfo)
+                        && Fresh(cameras, 1, rightInfo, out right);
+                    Keep(gotLeft, left, gotRight, right);
                 }
             }
             if (taken.Count > before)
@@ -790,21 +810,54 @@ namespace Darkroom
             if (!paused && CamerasAllowed()) RestartCameras();
         }
 
-        void Keep(MetaOpenXRCameraSubsystem cameras, int side, XRCpuImage.Cinfo info)
+        /// <summary>A camera's picture, if it is one not had before.</summary>
+        bool Fresh(MetaOpenXRCameraSubsystem cameras, int side, XRCpuImage.Cinfo info, out XRCpuImage image)
         {
-            var image = new XRCpuImage(cameras.cpuImageApi, info);
+            image = new XRCpuImage(cameras.cpuImageApi, info);
             if (!image.valid || image.timestamp == lastStamp[side]) // nothing new
             {
                 image.Dispose();
-                return;
+                image = default;
+                return false;
             }
             lastStamp[side] = image.timestamp;
+            return true;
+        }
+
+        /// <summary>
+        /// The new pictures of one look at the cameras, each under a number. The server
+        /// takes left_0012.jpg and right_0012.jpg for the two photos of one moment: they
+        /// share a pose's correction, and one is measured against the other for how far
+        /// off things are. So two pictures share a number only if their timestamps say
+        /// they are of one moment, and a picture that comes without the other's has a
+        /// number to itself. (Each camera used to count its own photos. One picture
+        /// without its twin, 159 moments into a walk of 25 minutes, and from there every
+        /// left photo went under the number of the right photo of the moment before.)
+        /// </summary>
+        void Keep(bool gotLeft, XRCpuImage left, bool gotRight, XRCpuImage right)
+        {
+            bool together = gotLeft && gotRight
+                && Math.Abs(StampSeconds(left.timestamp) - StampSeconds(right.timestamp)) <= 0.005;
+            if (gotLeft) Keep(0, left, nextNumber);
+            if (gotLeft && gotRight && !together) nextNumber++;
+            if (gotRight) Keep(1, right, nextNumber);
+            if (gotLeft || gotRight) nextNumber++;
+        }
+
+        void Keep(int side, XRCpuImage image, int number)
+        {
             // Its moment, and the head at that moment, while it is still only just past.
-            double takenAt = NowMs - AgeMs(image.timestamp);
-            taken.Enqueue((side, image, State != Phase.Scanning, takenAt, HeadAt(takenAt)));
+            // The moment is not taken from the picture's timestamp (PictureAgeMs says
+            // why); what the timestamp says is kept beside the photo, for the log.
+            double stampAge = StampAgeMs(image.timestamp);
+            double takenAt = NowMs - PictureAgeMs;
+            taken.Enqueue((side, image, State != Phase.Scanning, takenAt, HeadAt(takenAt), stampAge, number));
             if (side == 0) Mark();
             if (side == 0 && depth != null && !noDepth) TakeDepth(takenAt);
         }
+
+        /// <summary>A picture's timestamp in seconds, as nanoseconds or as seconds it came.</summary>
+        static double StampSeconds(double stamp) => stamp > 1e11 ? stamp / 1e9 : stamp;
 
         /// <summary>
         /// With a photo, how far off the room is where the depth sensor reaches (Depth):
@@ -827,16 +880,18 @@ namespace Darkroom
 
         void ConvertOne()
         {
-            var (side, image, more, takenAt, headAt) = taken.Dequeue();
+            var (side, image, more, takenAt, headAt, stampAge, number) = taken.Dequeue();
             using (image)
             {
                 var cameras = cameraManager.subsystem as MetaOpenXRCameraSubsystem;
                 float scale = Mathf.Min(1f, (float)MaxSide / Mathf.Max(image.width, image.height));
                 int width = Mathf.RoundToInt(image.width * scale), height = Mathf.RoundToInt(image.height * scale);
                 string name = side == 0 ? "left" : "right";
+                bool first = photosOf[side]++ == 0;
+                NoteStamp(side, number, stampAge);
                 var query = new StringBuilder();
                 query.AppendFormat(CultureInfo.InvariantCulture, "/scan/frame?id={0}&side={1}&n={2}&t={3:F3}&w={4}&h={5}",
-                    scanId, name, numbers[side]++, takenAt, width, height);
+                    scanId, name, number, takenAt, width, height);
                 if (headAt != null) query.Append("&head=").Append(headAt);
                 var position = side == 0 ? MetaOpenXRCameraSubsystem.CameraPosition.LeftEye
                     : MetaOpenXRCameraSubsystem.CameraPosition.RightEye;
@@ -871,7 +926,7 @@ namespace Darkroom
                     image.Convert(conversion, new NativeSlice<byte>(buffer));
                     rgb = buffer.ToArray();
                 }
-                if (numbers[side] == 1)
+                if (first)
                 {
                     double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - began) * 1000.0
                         / System.Diagnostics.Stopwatch.Frequency;
@@ -908,12 +963,18 @@ namespace Darkroom
         }
 
         /// <summary>
-        /// How long ago a picture was taken. Its timestamp is in seconds on a clock the
-        /// camera chose; which one is found from the first picture, as the clock on which it
-        /// is a moment ago: since boot, since boot not counting sleep, or the calendar.
+        /// How long ago a picture's timestamp says it was taken, in milliseconds, or NaN
+        /// when the timestamp is on no clock found here. It is in seconds by AR Foundation's
+        /// word and in nanoseconds as this headset gives it (11088558344000 where a clock
+        /// read 11088.6 s): either is taken. The clock is one the camera chose; which, is
+        /// found from the first picture, as the clock on which it is a moment ago: since
+        /// boot, since boot not counting sleep, or the calendar.
         /// </summary>
-        double AgeMs(double stamp)
+        double StampAgeMs(double stamp)
         {
+            // A count of seconds this large would be thousands of years: it is nanoseconds.
+            bool nanoseconds = stamp > 1e11;
+            if (nanoseconds) stamp /= 1e9;
             double mono = NowMs / 1000.0, boot = mono, unix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
 #if UNITY_ANDROID && !UNITY_EDITOR
             using (var clock = new AndroidJavaClass("android.os.SystemClock"))
@@ -927,17 +988,40 @@ namespace Darkroom
                 if (imageClock.Length > 0 && imageClock != name) continue;
                 double age = now - stamp;
                 if (age < -0.05 || age > 2.0) continue;
-                if (imageClock.Length == 0) Debug.Log($"[darkroom] picture clock: {name}, {age * 1000.0:F0} ms old");
+                if (imageClock.Length == 0)
+                {
+                    Debug.Log($"[darkroom] picture clock: {name}, {age * 1000.0:F0} ms old by its timestamp"
+                        + $" ({(nanoseconds ? "given in nanoseconds" : "given in seconds")});"
+                        + $" a picture's moment is taken as {PictureAgeMs:F0} ms before the app has it");
+                }
                 imageClock = name;
                 return Math.Max(0.0, age * 1000.0);
             }
             if (imageClock.Length == 0)
             {
                 imageClock = "unknown";
-                Debug.LogWarning($"[darkroom] picture timestamp {stamp} matches no clock"
-                    + $" (boot {boot:F3}, awake {mono:F3}, calendar {unix:F3}); assuming 50 ms old");
+                Debug.LogWarning($"[darkroom] picture timestamp {stamp:F6} s matches no clock"
+                    + $" (boot {boot:F3}, awake {mono:F3}, calendar {unix:F3})");
             }
-            return 50.0;
+            return double.NaN;
+        }
+
+        void NoteStamp(int side, int number, double age)
+        {
+            stamps.Append(side == 0 ? " L" : " R").Append(number).Append(':')
+                .Append(double.IsNaN(age) ? "?" : age.ToString("F1", CultureInfo.InvariantCulture));
+            if (++stampsNoted >= 30) SayStamps(); // a line of the log is kept to 500 characters
+        }
+
+        /// <summary>The photos' timestamps noted since the last time, as one line of the log:
+        /// for each, its camera and number and how old its timestamp said it was, in
+        /// milliseconds, when the app had it.</summary>
+        void SayStamps()
+        {
+            if (stampsNoted == 0) return;
+            Debug.Log("[darkroom] picture stamps (photo: ms old by its timestamp):" + stamps);
+            stamps.Clear();
+            stampsNoted = 0;
         }
 
         /// <summary>A photo's request without the head it was to bring.</summary>
