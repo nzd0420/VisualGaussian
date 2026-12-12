@@ -61,10 +61,10 @@ app 启动后先检查连接,之后一直检查:它区分"完全没有网络"、
 | 一帧新数据拷入并上传到 GPU | 300,000 个高斯时 0.9 毫秒 |
 | 从开始排序到新顺序生效 | 两帧(28 毫秒) |
 
-用数据线连着头显,从命令行构建并安装:
+用数据线连着头显,从命令行构建并安装(下面是 macOS 上编辑器的路径;Windows 上是 `C:\Program Files\Unity\Hub\Editor\6000.7.0f1\Editor\Unity.exe`):
 
 ```bash
-UNITY=/Applications/Unity/Hub/Editor/6000.6.9f1/Unity.app/Contents/MacOS/Unity
+UNITY=/Applications/Unity/Hub/Editor/6000.7.0f1/Unity.app/Contents/MacOS/Unity
 $UNITY -batchmode -projectPath app -buildTarget Android -quit -executeMethod Darkroom.EditorTools.ProjectSetup.Configure
 $UNITY -batchmode -projectPath app -buildTarget Android -executeMethod Darkroom.EditorTools.ProjectSetup.BuildAndroid
 adb install -r app/Build/darkroom.apk

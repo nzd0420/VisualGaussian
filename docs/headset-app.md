@@ -264,10 +264,12 @@ following a 5000-step run of a synthetic scan on the cloud instance from its fir
 | A new frame's bytes copied in and sent to the GPU | 0.9 ms at 300,000 Gaussians |
 | From starting a sort to its order being on the GPU | two frames (28 ms) |
 
-Build and install it from the command line, with the headset on a cable:
+Build and install it from the command line, with the headset on a cable (the editor's
+path is macOS's; on Windows it is
+`C:\Program Files\Unity\Hub\Editor\6000.7.0f1\Editor\Unity.exe`):
 
 ```bash
-UNITY=/Applications/Unity/Hub/Editor/6000.6.9f1/Unity.app/Contents/MacOS/Unity
+UNITY=/Applications/Unity/Hub/Editor/6000.7.0f1/Unity.app/Contents/MacOS/Unity
 $UNITY -batchmode -projectPath app -buildTarget Android -quit -executeMethod Darkroom.EditorTools.ProjectSetup.Configure
 $UNITY -batchmode -projectPath app -buildTarget Android -executeMethod Darkroom.EditorTools.ProjectSetup.BuildAndroid
 adb install -r app/Build/darkroom.apk

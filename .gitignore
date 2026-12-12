@@ -42,6 +42,8 @@ app/Build/
 *.apk
 *.aab
 app/.vscode/
+app/.vsconfig
+app/ProjectSettings/PackageManager.policy
 app/*.csproj
 app/*.sln
 app/*.slnx

@@ -180,10 +180,12 @@ upload, conversion, training and frame-stream path:
 ACCESS_TOKEN=... python3 scripts/synthetic_scan.py https://<its address>
 ```
 
-**The app.** With Unity 6000.6.9f1 and the headset on a cable, in developer mode:
+**The app.** With Unity 6000.7.0f1 and the headset on a cable, in developer mode (the
+editor's path below is macOS's; on Windows it is
+`C:\Program Files\Unity\Hub\Editor\6000.7.0f1\Editor\Unity.exe`):
 
 ```bash
-UNITY=/Applications/Unity/Hub/Editor/6000.6.9f1/Unity.app/Contents/MacOS/Unity
+UNITY=/Applications/Unity/Hub/Editor/6000.7.0f1/Unity.app/Contents/MacOS/Unity
 $UNITY -batchmode -projectPath app -buildTarget Android -quit -executeMethod Darkroom.EditorTools.ProjectSetup.Configure
 $UNITY -batchmode -projectPath app -buildTarget Android -executeMethod Darkroom.EditorTools.ProjectSetup.BuildAndroid
 adb install -r app/Build/darkroom.apk

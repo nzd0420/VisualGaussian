@@ -111,10 +111,10 @@ tailscale funnel --bg 6006                # 给这个端口一个固定的 HTTPS
 ACCESS_TOKEN=... python3 scripts/synthetic_scan.py https://<它的地址>
 ```
 
-**app。** 需要 Unity 6000.6.9f1,头显开着开发者模式并用数据线连上:
+**app。** 需要 Unity 6000.7.0f1,头显开着开发者模式并用数据线连上(下面是 macOS 上编辑器的路径;Windows 上是 `C:\Program Files\Unity\Hub\Editor\6000.7.0f1\Editor\Unity.exe`):
 
 ```bash
-UNITY=/Applications/Unity/Hub/Editor/6000.6.9f1/Unity.app/Contents/MacOS/Unity
+UNITY=/Applications/Unity/Hub/Editor/6000.7.0f1/Unity.app/Contents/MacOS/Unity
 $UNITY -batchmode -projectPath app -buildTarget Android -quit -executeMethod Darkroom.EditorTools.ProjectSetup.Configure
 $UNITY -batchmode -projectPath app -buildTarget Android -executeMethod Darkroom.EditorTools.ProjectSetup.BuildAndroid
 adb install -r app/Build/darkroom.apk
