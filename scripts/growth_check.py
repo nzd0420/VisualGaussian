@@ -21,10 +21,13 @@ import json
 import math
 import random
 import shutil
+import struct
 import sys
 import tempfile
 import threading
 import time
+import types
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -310,11 +313,54 @@ def seeds():
     check(believed[(grid_v >= 30) & np.isfinite(seen) & (np.arange(100) != alone)].all(), "every near point is believed as it is")
     check(not believed[[81, 82]].any(), "and what was not measured stays so")
     check(borne_out(grid_u, grid_v, np.full(100, 2.0), 8.0, 25.0).all(), "a photo with nothing far in it loses nothing")
+    # A bare door beside the far end of a corridor: measured points down the left edge
+    # of the photo are 3 m off, those down the middle 20 m off, and nothing between.
+    edge_v = np.linspace(5, side - 5, 12)
+    door = (np.concatenate([np.full(12, 10.0), np.full(12, 120.0)]), np.concatenate([edge_v, edge_v]),
+            np.concatenate([np.full(12, 3.0), np.full(12, 20.0)]))
+    need = np.zeros((side, side))
+    need[:, 20:230] = 1.0
+    plain = seed_points(need, np.zeros((side, side)), one, lens, here, 0.3, 4.0, 2000, rng, told=door)
+    cared = seed_points(need, np.zeros((side, side)), one, lens, here, 0.3, 4.0, 2000, rng, told=door, beyond=8.0)
+    def column(points):
+        return points[:, 0] / points[:, 2] * focal + side / 2
+    between = (column(cared[0]) > 70) & (column(cared[0]) < 80)  # nearer the far points, by a little
+    check((plain[0][(column(plain[0]) > 70) & (column(plain[0]) < 80), 2] > 15).all(),
+          "left to the nearest point alone, the door goes down the corridor")
+    check(between.any() and (cared[0][between, 2] < 4).all(),
+          "a pixel between a near point and a far one hardly nearer is taken for the near one")
+    beside = (column(cared[0]) > 100) & (column(cared[0]) < 200)
+    check(beside.any() and (cared[0][beside, 2] > 15).all(), "what is right beside the far points stays far")
     told_far = np.isfinite(horizon)
     put = seed_points(np.ones((side, side)), np.zeros((side, side)), one, lens, here, 0.3, 4.0, 500, rng,
                       told=(us[told_far], vs[told_far], horizon[told_far]))
     check(len(put[0]) == 500 and put[0][:, 2].min() > 27.0,
           "Gaussians for the horizon are put far off, not within reach of the hand")
+
+    # A scan's first points are measured the same way (webxr_scan.pair_points): the wall
+    # 2 m off, photographed by both cameras at one moment, gives points 2 m off.
+    folder = Path(tempfile.mkdtemp(prefix="growth-check-"))
+    try:
+        for name, picture in (("left_0000.png", one), ("right_0000.png", other)):
+            (folder / name).write_bytes(png(picture))
+        if webxr_scan.read_photo(folder / "left_0000.png") is not None:  # with something to read photos by
+            glass = types.SimpleNamespace(fx=focal, fy=focal, cx=side / 2, cy=side / 2)
+            moment = [("left_0000.png", 1, np.eye(3), np.zeros(3)), ("right_0000.png", 2, np.eye(3), np.array([gap, 0.0, 0.0]))]
+            points, shades = webxr_scan.pair_points(moment, {1: glass, 2: glass}, folder)
+            check(len(points) > 1000 and np.abs(points[:, 2] - wall).max() < 0.1,
+                  "a scan's first points are where its two cameras measure the wall to be")
+            u = np.rint(points[:, 0] / points[:, 2] * focal + side / 2).astype(int)
+            v = np.rint(points[:, 1] / points[:, 2] * focal + side / 2).astype(int)
+            check((shades == one[v, u].astype(np.uint8)).all(), "in the colours of the photo")
+            check(len(webxr_scan.pair_points(moment[:1], {1: glass, 2: glass}, folder)[0]) == 0,
+                  "a moment with one photo gives none")
+        (folder / "left_0000.png").write_bytes(b"not a photo")
+        check(len(webxr_scan.pair_points([("left_0000.png", 1, np.eye(3), np.zeros(3)),
+                                          ("right_0000.png", 2, np.eye(3), np.array([gap, 0.0, 0.0]))],
+                                         {1: None, 2: None}, folder)[0]) == 0,
+              "nor does a photo that cannot be read")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
     # As dense where the wearer went later as where the scan was made.
     check(photo_share(300_000, 200) == 3000.0, "a photo is owed what a scan's has, twice over")
@@ -329,6 +375,19 @@ def seeds():
     new_part = (count - 60_000) * cap / count
     check(abs(new_part - 100 * 3000) < 0.01 * 100 * 3000, "the new part ends as dense as it is owed")
     check(abs(60_000 * cap / count - 300_000) < 0.01 * 300_000, "and the scanned part as dense as before")
+
+
+def png(picture: np.ndarray) -> bytes:
+    """A picture [h, w, 3] in 0..255 as a PNG file, with nothing but zlib."""
+    rows = np.asarray(picture).astype(np.uint8)
+    height, width = rows.shape[:2]
+    raw = b"".join(b"\x00" + row.tobytes() for row in rows)
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
 # ---------------------------------------------------------------------------- path
@@ -476,6 +535,8 @@ def topup(folder: Path):
     summary = webxr_scan.build_workspace(webxr_scan.CAPTURES / scan_id, folder / "again",
                                          scans.calibration, scans.latency_ms)
     check(summary["frames"] == 32 and summary["dropped"] == 0, "the scan built again has every photo")
+    check(summary["points_from"] == "random" and summary["points"] == 40000,
+          "and, its photos not being ones that can be read, its first points by guess")
 
     # A photo taken where the path has a gap is dropped; one the path never reaches waits.
     send(30)

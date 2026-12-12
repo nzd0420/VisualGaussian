@@ -27,6 +27,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -35,6 +36,9 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "server"))
+from growth import borne_out, pair_depths  # noqa: E402  (numpy only, as this is)
+
 CAPTURES = ROOT / "captures"
 SCENES = ROOT / "scenes"  # with no GPU machine: the local training server's --scenes-dir
 
@@ -284,15 +288,101 @@ def depth_points(captures: list, frames: list, lenses: dict, times: dict, images
     return xyz[first], rgb[first]
 
 
+def read_photo(path: Path):
+    """A photo as [h, w, 3] in 0..255, red first, or None where nothing here can read one."""
+    try:
+        import cv2
+        image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        return None if image is None else image[:, :, ::-1]
+    except ImportError:
+        pass
+    try:
+        from PIL import Image
+        return np.asarray(Image.open(path).convert("RGB"))
+    except (ImportError, OSError):
+        return None
+
+
+def pair_points(frames: list, lenses: dict, images: Path, tried: int = 200000, far: float = 30.0,
+                moments_most: int = 200):
+    """Starting points from the headset's two cameras, in the colours of the photos.
+
+    The two photos of a moment are taken 6 cm apart, and how far a thing is shows in
+    how much it shifts between them (growth.pair_depths). Points of a grid over the
+    left photo are put where they are measured to be, and those that cannot be
+    measured (a bare wall) are left out: the Gaussians of the edges round a wall grow
+    over it, as they do from the points of a photogrammetry, and a point put there by
+    guess would only have to be trained away. What is too far off to say how far is
+    put `far` metres off, the same as for a photo added later (the training server's
+    `far_m`).
+
+    About `tried` points are tried over all the moments, of which `moments_most` at
+    most are looked at, evenly through the scan; a third of them are measured in a
+    place with things in it, a fifth between bare walls. Returns positions and
+    colours: none when the photos cannot be read here or no moment has both photos.
+    """
+    none = np.zeros((0, 3)), np.zeros((0, 3), np.uint8)
+    twins = {}
+    for frame in frames:
+        side, _, number = Path(frame[0]).stem.partition("_")
+        twins.setdefault(number, {})[side] = frame
+    moments = [pair for pair in twins.values() if "left" in pair and "right" in pair]
+    if not moments:
+        return none
+    moments = [moments[int(i)] for i in np.linspace(0, len(moments) - 1, min(len(moments), moments_most))]
+    across = int(np.clip(math.sqrt(tried / len(moments)), 8, 40))
+    rng = np.random.default_rng(0)
+
+    def matrix(lens):
+        return np.array([[lens.fx, 0.0, lens.cx], [0.0, lens.fy, lens.cy], [0.0, 0.0, 1.0]])
+
+    def placed(R, C):
+        pose = np.eye(4)
+        pose[:3, :3], pose[:3, 3] = R, C
+        return pose
+
+    xyz, rgb = [], []
+    for pair in moments:
+        (name, cid, R, C), (other_name, other_cid, other_R, other_C) = pair["left"], pair["right"]
+        image, other = read_photo(images / name), read_photo(images / other_name)
+        if image is None or other is None:
+            continue
+        tall, wide = image.shape[:2]
+        cell = (wide - 24) / across, (tall - 24) / across
+        columns, rows = np.meshgrid(12 + (np.arange(across) + 0.5) * cell[0],
+                                    12 + (np.arange(across) + 0.5) * cell[1])
+        columns = columns.ravel() + rng.uniform(-0.5, 0.5, across * across) * cell[0]
+        rows = rows.ravel() + rng.uniform(-0.5, 0.5, across * across) * cell[1]
+        K = matrix(lenses[cid])
+        try:
+            told = pair_depths(columns, rows, image, K, placed(R, C), other, matrix(lenses[other_cid]),
+                               placed(other_R, other_C), 0.3, far, reach=6)
+        except Exception:  # a scan is never lost to this: its points are put by guess
+            traceback.print_exc()
+            return none
+        sure = borne_out(columns, rows, told, 8.0, 2.5 * max(cell))
+        columns, rows, told = columns[sure], rows[sure], told[sure]
+        rays = np.stack([(columns - K[0, 2]) / K[0, 0], (rows - K[1, 2]) / K[1, 1], np.ones(len(told))], axis=1)
+        xyz.append((rays * told[:, None]) @ np.asarray(R).T + np.asarray(C))
+        rgb.append(image[np.clip(np.rint(rows).astype(int), 0, tall - 1), np.clip(np.rint(columns).astype(int), 0, wide - 1)])
+    if not xyz:
+        return none
+    return np.concatenate(xyz), np.concatenate(rgb).astype(np.uint8)
+
+
 def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: float,
                     window_ms: float = 200.0, copy_images: bool = True,
                     until_ms: float | None = None, later: tuple | None = None,
-                    track: bool = False) -> dict:
+                    track: bool = False, pairs: bool = True) -> dict:
     """Pair every received frame with its camera pose and write the COLMAP workspace.
     With `until_ms`, only the frames taken before that moment: the scan as it was when
     it was finished, without the photos added after. `later` is (a moment, a latency):
     frames taken from that moment on are paired by that latency instead. `track` pairs
-    every photo with the head's path, also one that came with its own head (head_of)."""
+    every photo with the head's path, also one that came with its own head (head_of).
+
+    The scan's first points are where its two cameras measure things to be
+    (pair_points); without `pairs`, or where that gives too few, anywhere along the
+    view rays, as they were before."""
     history = PoseHistory(read_poses(scan_dir))
     records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
     if out.exists():
@@ -326,7 +416,10 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
         points, colours = depth_points(captures, frames, lenses, times, scan_dir / "frames")
         seeded = "depth sensor"
     else:
-        # No depth: seed points along the view rays, where the cameras were looking.
+        points, colours = pair_points(frames if pairs else [], lenses, scan_dir / "frames")
+        seeded = "the two cameras"
+    if len(points) < 3000:
+        # Neither: seed points along the view rays, where the cameras were looking.
         rng = np.random.default_rng(0)
         pick = rng.integers(0, len(frames), 40000)
         centres = np.stack([frames[i][3] for i in pick])
@@ -600,7 +693,8 @@ class Scans:
         that are passed on as they are; `"speed"` plays a walk faster than it was;
         `"later_latency_ms"` pairs the photos added with the head's path by another
         latency than the scan's own; `"track"` pairs every photo with the path, also
-        those that came with the head at their own moment (head_of)."""
+        those that came with the head at their own moment (head_of); `"pairs": false`
+        starts the scan from points put by guess, not measured (build_workspace)."""
         scan_dir = self._dir(scan_id)
         if not (scan_dir / "frames.jsonl").exists() or not (scan_dir / "poses.json").exists():
             raise ValueError(f"nothing is kept of a scan {scan_dir.name}")
@@ -622,7 +716,8 @@ class Scans:
             later_latency = float(options.get("later_latency_ms", latency))
             track = bool(options.get("track"))
             summary = build_workspace(scan_dir, out, self.calibration, latency, until_ms=until,
-                                      later=(finished, later_latency), track=track)
+                                      later=(finished, later_latency), track=track,
+                                      pairs=bool(options.get("pairs", True)))
             start = {"scene": name, "max_steps": int(options.get("steps", self.steps)), "record": False}
             if "cap" in options:
                 start["cap"] = max(10_000, min(int(options["cap"]), 1_000_000))
