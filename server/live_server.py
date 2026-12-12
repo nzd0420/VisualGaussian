@@ -1166,7 +1166,7 @@ class Session:
                 self.took["measure"] += time.time() - began
                 measured += told is not None
             found = seed_points(need, drawn[:, :, 3], small, K, placed,
-                                0.3 * scale, 4.0 * scale, start, rng, told=told)
+                                0.3 * scale, 4.0 * scale, start, rng, told=told, beyond=8.0 * scale)
             if len(found[0]):
                 seeds.append(found)
                 seeded += len(found[0])

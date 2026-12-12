@@ -201,7 +201,7 @@ def view_need(alpha: np.ndarray, render: np.ndarray, photo: np.ndarray, wrong: f
 def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.ndarray,
                 camtoworld: np.ndarray, near: float, far: float, most: int,
                 rng: np.random.Generator, least: float = 0.02, low: float = 0.2,
-                told: tuple | None = None):
+                told: tuple | None = None, beyond: float | None = None):
     """Starting points for new Gaussians for a new photo, put where it needs them.
 
     `need` [h, w] is view_need's answer, `depth` [h, w] the distance at which the scene
@@ -221,6 +221,13 @@ def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.
     is; and failing both anywhere from `near` to `far`, as a scan's first points are.
     Only the last is a guess, and a guess that is wrong stays in the air where it was
     put for as long as no other photo looks through it.
+
+    A bare door beside the far end of a corridor has measured points on both sides of
+    it, and is as far off as the near ones. So where the nearest measured point is
+    farther than `beyond`, and a point nearer than `beyond` is less than twice as far
+    from the pixel in the photo, the pixel takes the distance of that one: between a
+    far thing and a near one, a pixel that says nothing of itself is taken for the
+    near one, as it was when far things were not measured at all.
 
     Returns positions [n, 3], colours [n, 3] in 0..1, and a size for each: a third of
     the distance between neighbouring points, as seen from the camera, at its depth.
@@ -243,7 +250,14 @@ def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.
     distance = np.where(there, drawn * rng.uniform(0.9, 1.1, count), rng.uniform(near, far, count))
     if told is not None and len(told[0]) >= 8:
         told_u, told_v, told_far = (np.asarray(part, np.float64) for part in told)
-        nearest = ((u[:, None] - told_u[None, :]) ** 2 + (v[:, None] - told_v[None, :]) ** 2).argmin(axis=1)
+        off = (u[:, None] - told_u[None, :]) ** 2 + (v[:, None] - told_v[None, :]) ** 2
+        nearest = off.argmin(axis=1)
+        if beyond is not None and (told_far <= beyond).any():
+            close_by = np.where(told_far[None, :] <= beyond, off, np.inf)
+            other = close_by.argmin(axis=1)
+            pick = np.arange(count)
+            swap = (told_far[nearest] > beyond) & (close_by[pick, other] < 4.0 * off[pick, nearest])
+            nearest = np.where(swap, other, nearest)
         distance = told_far[nearest] * rng.uniform(0.92, 1.08, count)
     in_camera = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(count)], axis=1)
     in_camera *= distance[:, None]
