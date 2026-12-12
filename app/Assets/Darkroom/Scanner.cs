@@ -391,6 +391,13 @@ namespace Darkroom
                 AskForCameras();
                 return;
             }
+            if (Pairing.Active)
+            {
+                // The cameras are busy looking for a computer's code, and what would be
+                // scanned might go to a computer about to be given up.
+                // The status panel says so already.
+                return;
+            }
             // A scan is no use without the server: say why rather than take photos that
             // cannot go anywhere.
             if (viewer.Connection != DarkroomViewer.Link.Ok)

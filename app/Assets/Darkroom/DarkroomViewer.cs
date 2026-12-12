@@ -11,8 +11,10 @@ namespace Darkroom
     /// stream, keeps the Gaussians sorted for the main camera, and draws them where the
     /// server says the scene sits in the world, or as a hologram on a table top.
     ///
-    /// Where the server is comes from Assets/Resources/darkroom.json (not tracked; copy
-    /// darkroom.example.json): {"server": "https://...", "token": "..."}.
+    /// Where the server is comes from the QR code the headset was paired by (Pairing):
+    /// the app itself is built knowing none. In the editor, with no pairing, it is read
+    /// from app/darkroom.json (not tracked; copy darkroom.example.json):
+    /// {"server": "https://...", "token": "..."}.
     /// </summary>
     public sealed class DarkroomViewer : MonoBehaviour
     {
@@ -54,6 +56,7 @@ namespace Darkroom
         /// <summary>Whether the server can be used, and if not, what is in the way.</summary>
         public enum Link
         {
+            Unpaired,   // the headset has not been paired with a computer yet
             Checking,   // no answer yet to the first question
             NoNetwork,  // the headset is on no network at all
             NoServer,   // there is a network, but the server does not answer
@@ -79,6 +82,7 @@ namespace Darkroom
         /// <summary>Ask the server again now, not at the next two seconds.</summary>
         public void CheckConnection()
         {
+            if (stream == null) return;
             statusAt = 0f;
             if (Connection != Link.Ok) Connection = Link.Checking;
         }
@@ -98,6 +102,8 @@ namespace Darkroom
         public ServerStatus Status { get; private set; } = new ServerStatus();
         public SplatCloud Cloud => cloud;
         public LsplStream Stream => stream;
+        /// <summary>There is a server to talk to: the headset has been paired.</summary>
+        public bool Bound => stream != null;
         public bool HasScene => cloud != null && cloud.Count > 0;
 
         /// <summary>Show the scene small, on a table top in front of the wearer, instead of
@@ -121,23 +127,60 @@ namespace Darkroom
 
         void Start()
         {
-            var file = Resources.Load<TextAsset>("darkroom");
-            var settings = file != null ? JsonUtility.FromJson<Settings>(file.text) : new Settings();
-            if (string.IsNullOrEmpty(settings.server))
-            {
-                Debug.LogError("Darkroom: no server set. Copy Assets/Resources/darkroom.example.json"
-                    + " to darkroom.json and fill it in.");
-                enabled = false;
-                return;
-            }
             if (splatShader == null) splatShader = Shader.Find("Darkroom/Splats");
             cloud = new SplatCloud(splatShader);
             if (compositeShader == null) compositeShader = Shader.Find("Darkroom/SplatComposite");
             layer = new SplatLayer(compositeShader);
             Camera.onPreRender += DrawGaussians;
-            stream = new LsplStream(settings.server, settings.token);
             Application.logMessageReceivedThreaded += KeepLog;
             Debug.Log($"[darkroom] started: {SystemInfo.deviceModel}, {Application.version}, {Application.unityVersion}");
+            (string server, string token) = Pairing.Saved();
+#if UNITY_EDITOR
+            // In the editor there is no camera to read a code with: a file beside the
+            // project says where the server is. It is outside Assets, so no build has it.
+            string path = System.IO.Path.Combine(Application.dataPath, "..", "darkroom.json");
+            if (server.Length == 0 && System.IO.File.Exists(path))
+            {
+                var settings = JsonUtility.FromJson<Settings>(System.IO.File.ReadAllText(path));
+                server = settings.server;
+                token = settings.token;
+            }
+#endif
+            if (server.Length == 0)
+            {
+                Connection = Link.Unpaired;
+                Debug.Log("[darkroom] not paired with a computer yet");
+                return;
+            }
+            Bind(server, token);
+        }
+
+        /// <summary>
+        /// Work with this server from now on. With one there already, what it was doing
+        /// here is given up first: its scene, and a scan under way.
+        /// </summary>
+        public void Bind(string server, string token)
+        {
+            if (stream != null)
+            {
+                Room.Release();
+                cloud.Clear();
+                LastFrame = null;
+                table = false;
+                WasReset?.Invoke();
+                stream.Dispose();
+                statusRequest?.Dispose();
+                statusRequest = null;
+                logRequest?.Dispose();
+                logRequest = null;
+            }
+            Status = new ServerStatus();
+            mutedRun = -1; // runs are numbered by each server for itself
+            roomToWorld = Matrix4x4.identity;
+            stream = new LsplStream(server.TrimEnd('/'), token);
+            statusAt = 0f;
+            ConnectionError = "";
+            Connection = Link.Checking;
         }
 
         // Called on whichever thread logged. Everything this app says about itself, and
@@ -191,6 +234,7 @@ namespace Darkroom
 
         void Update()
         {
+            if (stream == null) return; // not paired yet (Pairing is looking for a code)
             stream.Tick();
             // A new frame goes in between two sorts, so that neither waits for the other.
             cloud.Apply();
@@ -288,6 +332,7 @@ namespace Darkroom
 
         void Post(string path)
         {
+            if (stream == null) return;
             var request = stream.Request(path, "POST");
             request.downloadHandler = new DownloadHandlerBuffer();
             request.SendWebRequest().completed += _ => request.Dispose();

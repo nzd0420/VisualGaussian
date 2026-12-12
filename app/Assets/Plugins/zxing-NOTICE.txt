@@ -1,0 +1,4 @@
+zxing.dll is ZXing.Net 0.16.11 (the netstandard2.0 build from its NuGet package), by
+Michael Jahn and the ZXing authors: https://github.com/micjahn/ZXing.Net
+It reads the QR code that pairs the headset with a computer (Assets/Darkroom/Pairing.cs).
+Licensed under the Apache License, Version 2.0: see zxing-LICENSE.txt beside this file.

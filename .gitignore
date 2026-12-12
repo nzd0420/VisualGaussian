@@ -45,5 +45,6 @@ app/.vscode/
 app/*.csproj
 app/*.sln
 app/*.slnx
+app/darkroom.json
 app/Assets/Resources/darkroom.json
 app/Assets/Resources/darkroom.json.meta

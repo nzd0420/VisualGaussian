@@ -1,0 +1,5 @@
+<linker>
+  <!-- The QR reader (Assets/Plugins/zxing.dll) is kept whole: what it needs is small, and
+       a reader that code stripping broke would only show on a headset. -->
+  <assembly fullname="zxing" preserve="all"/>
+</linker>

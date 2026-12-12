@@ -204,6 +204,12 @@ namespace Darkroom.EditorTools
                 AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/DepthRead.shader");
             depthFields.ApplyModifiedPropertiesWithoutUndo();
             scannerFields.FindProperty("depth").objectReferenceValue = depth;
+            // Which computer the headset works with: read from a QR code (Pairing).
+            var pairing = viewer.gameObject.AddComponent<Pairing>();
+            var pairingFields = new SerializedObject(pairing);
+            pairingFields.FindProperty("viewer").objectReferenceValue = viewer;
+            pairingFields.FindProperty("cameraManager").objectReferenceValue = cameraManager;
+            pairingFields.ApplyModifiedPropertiesWithoutUndo();
             scannerFields.ApplyModifiedPropertiesWithoutUndo();
             hudFields.FindProperty("controls").objectReferenceValue = controls;
             hudFields.FindProperty("scanner").objectReferenceValue = scanner;

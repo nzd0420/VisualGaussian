@@ -14,6 +14,12 @@ The licenses below apply to the identified third-party components and the code a
 | [vite-plugin-arraybuffer 0.1.4](https://www.npmjs.com/package/vite-plugin-arraybuffer/v/0.1.4) | Base64 decoder emitted into Spark | [MIT and package attribution](viewer/vendor/licenses/vite-plugin-arraybuffer-0.1.4.txt) |
 | [Spark Rust and WebAssembly dependencies](https://github.com/sparkjsdev/spark/tree/v2.4.0/rust) | Embedded WebAssembly and JavaScript bindings in Spark | [Component licenses and notices](viewer/vendor/licenses/spark-wasm.txt) |
 
+## Headset app
+
+| Component | Included portion | License and copyright notice |
+| --- | --- | --- |
+| [ZXing.Net 0.16.11](https://github.com/micjahn/ZXing.Net) | `app/Assets/Plugins/zxing.dll`, the netstandard2.0 build from its NuGet package, unmodified: reads the pairing QR code | [Apache-2.0](app/Assets/Plugins/zxing-LICENSE.txt); [notice](app/Assets/Plugins/zxing-NOTICE.txt) |
+
 ## Adapted source code
 
 | Upstream | Darkroom files and changes | License and copyright notice |

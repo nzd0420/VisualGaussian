@@ -48,6 +48,17 @@ however much you look round: a place is photographed by walking in it. It works 
 as I walk on" in the menu turns it off and on, and the status panel counts the photos
 added. A server from before this was written is noticed and simply not sent any.
 
+**Pairing.** The app is built knowing no server. A headset with none looks for a pairing
+code as soon as it is opened: a QR code holding a server's public address and access
+token, shown by Darkroom Backend on the computer (or by `scripts/pair_code.py`). Three
+times a second the left passthrough camera's picture is searched for it (`Pairing.cs`,
+with ZXing.Net); what is read is kept on the headset and used from then on. "Computer" in
+the menu looks for another code, and the computer there is stays until one is read; then
+what was being scanned or shown is given up, as by a reset. In made-up camera pictures
+(`scripts/pair_code.py --check`, read in the Unity editor by `PairingCheck`) a code is
+read from across a desk, out of focus, in glare and with the screen turned 35 degrees
+away, and not at 40. It has not been read by a headset's own camera yet.
+
 **Depth.** From app 2.0 the photos of each moment go with what the headset's depth
 sensor measured at that moment: a grid of 64 by 64 points of the left eye's depth map,
 those between 0.25 and 8 m off, in the room's coordinates (`Depth.cs`,
@@ -251,7 +262,6 @@ following a 5000-step run of a synthetic scan on the cloud instance from its fir
 Build and install it from the command line, with the headset on a cable:
 
 ```bash
-cp app/Assets/Resources/darkroom.example.json app/Assets/Resources/darkroom.json   # then fill it in
 UNITY=/Applications/Unity/Hub/Editor/6000.6.9f1/Unity.app/Contents/MacOS/Unity
 $UNITY -batchmode -projectPath app -buildTarget Android -quit -executeMethod Darkroom.EditorTools.ProjectSetup.Configure
 $UNITY -batchmode -projectPath app -buildTarget Android -executeMethod Darkroom.EditorTools.ProjectSetup.BuildAndroid

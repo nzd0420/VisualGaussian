@@ -25,7 +25,7 @@ namespace Darkroom
         [SerializeField] Transform head;
 
         InputAction showButton;
-        bool shown = true, wasScanning;
+        bool shown = true, wasScanning, wasPairing;
 
         readonly List<XRDisplaySubsystem> displays = new List<XRDisplaySubsystem>();
         readonly FrameTiming[] timings = new FrameTiming[1];
@@ -67,6 +67,9 @@ namespace Darkroom
             bool scanning = scanner != null && scanner.State == Scanner.Phase.Scanning;
             if (scanning && !wasScanning) shown = true;
             wasScanning = scanning;
+            // Looking for a computer's code is said on this panel and nowhere else.
+            if (Pairing.Active && !wasPairing) shown = true;
+            wasPairing = Pairing.Active;
             if (panel == null) return;
             if (shown) Compose(panel, viewer, controls, scanner, fps, refresh, gpuMs);
             else panel.Hide();
@@ -162,6 +165,20 @@ namespace Darkroom
                         "场景会出现在你周围\n按下摇杆:放弃");
                 }
             }
+            else if (Pairing.Active)
+            {
+                // Nothing else is said while a code is looked for: the wearer is looking
+                // at a computer's screen, not at a scene.
+                bool paired = viewer != null && viewer.Bound;
+                title = Settings.Say("Pair with a computer", "绑定电脑");
+                rows.Add(Panel.Row.Text(Settings.Say("Looking for the QR code", "正在找二维码"), "", large: true));
+                if (paired && Pairing.Computer.Length > 0)
+                {
+                    rows.Add(Panel.Row.Text(Settings.Say("Paired now with", "当前绑定"), Pairing.Computer, dim: true));
+                }
+                footer = PairingAdvice();
+                if (paired) footer += Settings.Say("\nMenu, Computer: keep the one you have", "\n菜单里再选\"电脑\":保留现在的绑定");
+            }
             else
             {
                 ServerStatus status = viewer != null ? viewer.Status : new ServerStatus();
@@ -218,7 +235,7 @@ namespace Darkroom
                     }
                 }
             }
-            if (scanner != null && scanner.Note.Length > 0) footer = scanner.Note;
+            if (scanner != null && scanner.Note.Length > 0 && !Pairing.Active) footer = scanner.Note;
             if (Settings.Performance)
             {
                 rows.Add(Panel.Row.Text($"{fps:F0} / {refresh:F0} fps", $"GPU {gpuMs:F1} ms", dim: true));
@@ -241,6 +258,7 @@ namespace Darkroom
             {
                 case DarkroomViewer.Link.Ok:
                     return Settings.Say($"connected, {viewer.RoundTripMs:F0} ms", $"已连接,{viewer.RoundTripMs:F0} 毫秒");
+                case DarkroomViewer.Link.Unpaired: return Settings.Say("Not paired with a computer", "还没有绑定电脑");
                 case DarkroomViewer.Link.NoNetwork: return Settings.Say("No network", "没有网络");
                 case DarkroomViewer.Link.NoServer: return Settings.Say("Server not reached", "服务器连不上");
                 case DarkroomViewer.Link.Refused: return Settings.Say("Access refused", "访问被拒绝");
@@ -248,10 +266,19 @@ namespace Darkroom
             }
         }
 
+        static string PairingAdvice()
+        {
+            return Pairing.Trouble.Length > 0 ? Pairing.Trouble
+                : Settings.Say("Run Darkroom Backend on a computer, press \"Pair a headset\" there\nand look at the QR code it shows",
+                    "在电脑上运行 Darkroom Backend,点\"绑定头显\"\n然后看向它显示的二维码");
+        }
+
         static string LinkAdvice(DarkroomViewer.Link link)
         {
             switch (link)
             {
+                case DarkroomViewer.Link.Unpaired:
+                    return PairingAdvice();
                 case DarkroomViewer.Link.NoNetwork:
                     return Settings.Say("Connect the headset to Wi-Fi", "请把头显连上 Wi-Fi");
                 case DarkroomViewer.Link.NoServer:

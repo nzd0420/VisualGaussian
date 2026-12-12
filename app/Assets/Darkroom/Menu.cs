@@ -299,6 +299,33 @@ namespace Darkroom
             Add(Settings.Say("Table-top hologram", "桌面全息"), table ? on : off, () => controls.ToggleTable(), dim: !has);
             Add(Settings.Say("Reset", "重置"), "", () => controls.RequestReset(), dim: !controls.SomethingToLose);
             Add(Settings.Say("Connection", "连接"), Hud.LinkWords(viewer), () => viewer.CheckConnection());
+            // Which computer trains what this headset scans. Picking it looks for another
+            // one's QR code; picking it again while looking keeps the one there is.
+            string computer = Pairing.Computer.Length > 0 ? Pairing.Computer
+                : viewer != null && viewer.Bound ? Settings.Say("paired", "已绑定") : Settings.Say("none", "未绑定");
+            Add(Settings.Say("Computer", "电脑"),
+                Pairing.Active ? Settings.Say("looking for a code: pick to stop", "正在找二维码,再选取消")
+                    : computer + Settings.Say(", pick to change", ",选择以换绑"),
+                () =>
+                {
+                    if (Pairing.Active)
+                    {
+                        Pairing.Cancel();
+                        return;
+                    }
+                    if (controls != null && controls.SomethingToLose)
+                    {
+                        Question(Settings.Say("Pair with another computer?", "换绑到另一台电脑?"),
+                            Settings.Say("Once its QR code is read, what is being scanned, trained or shown here is given up.",
+                                "读到新的二维码后,正在扫描、训练或显示的内容都会放弃。"),
+                            () => { Close(); Pairing.Begin(); });
+                    }
+                    else
+                    {
+                        Close();
+                        Pairing.Begin();
+                    }
+                }, dim: phase != Scanner.Phase.Idle && !Pairing.Active);
             Add(Settings.Say("Settings", "设置"), ">", () => Open(Page.Settings));
             Add(Settings.Say("Leave Darkroom", "退出 Darkroom"), "", () => Question(
                 Settings.Say("Leave Darkroom?", "退出 Darkroom?"),
