@@ -64,8 +64,10 @@ fewer, newer frames instead of falling behind the training.
 **Walking on.** A photo taken after the scan goes to the server with the piece of the
 head's path around it, gets its pose in the scan's own coordinates and joins the run in
 progress, which becomes 60 steps longer. Where the photo sees nothing built yet, new
-Gaussians are started along its rays, at the distance the headset's two cameras measure
-between them. A place is photographed by walking in it: about one photo every 0.15 m,
+Gaussians are started along its rays: within a few metres at the distance the headset's
+depth sensor measured there, which comes with the photo, and past that at the distance
+its two cameras measure between them. What is too far off for the two cameras to tell
+apart, past 20 m or so, is put 30 m away. A place is photographed by walking in it: about one photo every 0.15 m,
 and none for turning on the spot.
 
 **Not more Gaussians than the scene uses.** With more than it could use, a walk through
@@ -241,11 +243,15 @@ demo/                   how the demo footage was made: offline renders, shots, t
   seconds apart and by 1.2 between photos taken eight minutes apart.
 - **One session.** A scene stays on the room only while the app runs. After leaving and
   coming back, the headset's coordinates are new ones.
-- **Outdoors.** Scans have been made outdoors, but walking on and the learning of poses
-  and brightness have only been tried indoors.
+- **Outdoors.** One walk outdoors has been replayed. Its held-out photos come to 19.0 dB
+  where a hallway comes to 27.5 and a hall to 23.3, all three at a quarter of the app's
+  training. Photos that are mostly sky are the worst, 13 to 17 dB, which is 2 to 5 dB
+  less than before far things were measured, and why has not been looked into. What
+  learning poses and brightness does has only been measured indoors.
 - **One user.** One access token, one training run at a time.
-- **The depth sensor is not used.** New Gaussians get their distance from the two
-  passthrough cameras, and a bare wall takes that of the nearest edge that can be measured.
+- **The depth sensor's part is new.** App 2.0 sends what the depth sensor measures with
+  every photo, and the server uses it within 4 m. It has run on a made-up scan, not yet
+  on a headset, and the 4 m has not been measured.
 - It has been run on one Quest 3, and the web page before it on one Quest 3S as well.
 
 ## Credits

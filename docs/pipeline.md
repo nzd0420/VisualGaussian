@@ -56,7 +56,7 @@ converts and relays, the GPU machine trains.
   - The result is written directly as a COLMAP workspace. No feature matching and no
     structure-from-motion run. The starting points, 40,000 of them, are where the
     headset's depth sensor measured the room, on a scan that brings depth (the app does,
-    from 1.10), and for the rest scattered at random along the cameras' view rays.
+    from 2.0), and for the rest scattered at random along the cameras' view rays.
 - **The only way to the GPU machine.** The GPU machine needs no public port, only SSH from
   this computer. The workspace is copied with `rsync` into the server's scenes folder,
   and training is started through an SSH port forward (local 8765 to the server's 8765).
