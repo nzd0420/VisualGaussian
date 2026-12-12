@@ -11,6 +11,10 @@ photos are ray-traced with the same lens model and timing the server assumes
 PSNR climbs steadily: from 6 dB to about 22 dB over the default 3000 steps on an
 RTX 3080 Ti. If it stays near 10 dB, the conversion and the photos disagree.
 
+With --depth each moment's photos come with what the headset's depth sensor would have
+measured, as the headset app sends it: the scan starts from those points, and photos
+added later are given their distances (scripts/webxr_scan.py).
+
 With --rooms 2 there is a second room behind a door, and the scan goes on into it:
 
     python3 scripts/synthetic_scan.py http://127.0.0.1:8090 --rooms 2 --watch 0
@@ -106,12 +110,9 @@ def walls(C: np.ndarray, rays: np.ndarray, room: int):
     return C + rays * distance[:, None], axis * 2 + (rays[np.arange(len(rays)), axis] > 0)
 
 
-def photo(lens: Lens, R: np.ndarray, C: np.ndarray, rooms: int = 1) -> bytes:
-    """What a camera at C with camera-to-world rotation R sees of the room, as a JPEG.
-    With two rooms, also what it sees of the other one through the door."""
-    v, u = np.mgrid[0:lens.height, 0:lens.width]
-    rays = np.stack([(u + 0.5 - lens.cx) / lens.fx, (v + 0.5 - lens.cy) / lens.fy,
-                     np.ones(u.shape)], axis=-1).reshape(-1, 3) @ R.T
+def seen(C: np.ndarray, rays: np.ndarray, rooms: int = 1):
+    """What rays from C end on: the points, and their colours. With two rooms, a ray
+    through the door ends in the other one."""
     room = 1 if rooms == 2 and C[2] > ROOM_MAX[2] else 0
     points, face = walls(C, rays, room)
     colour = wall_colour(points, face, room)
@@ -121,11 +122,36 @@ def photo(lens: Lens, R: np.ndarray, C: np.ndarray, rooms: int = 1) -> bytes:
                 & (points[:, 1] > DOOR_TOP))
         if door.any():
             beyond, beyond_face = walls(C, rays[door], 1 - room)
+            points[door] = beyond
             colour[door] = wall_colour(beyond, beyond_face, 1 - room)
+    return points, colour
+
+
+def photo(lens: Lens, R: np.ndarray, C: np.ndarray, rooms: int = 1) -> bytes:
+    """What a camera at C with camera-to-world rotation R sees of the room, as a JPEG.
+    With two rooms, also what it sees of the other one through the door."""
+    v, u = np.mgrid[0:lens.height, 0:lens.width]
+    rays = np.stack([(u + 0.5 - lens.cx) / lens.fx, (v + 0.5 - lens.cy) / lens.fy,
+                     np.ones(u.shape)], axis=-1).reshape(-1, 3) @ R.T
+    _, colour = seen(C, rays, rooms)
     rgb = (colour * 255).astype(np.uint8).reshape(lens.height, lens.width, 3)
     out = io.BytesIO()
     Image.fromarray(rgb).save(out, "JPEG", quality=90)
     return out.getvalue()
+
+
+def depth_capture(R: np.ndarray, C: np.ndarray, rooms: int = 1, side: int = 64,
+                  half: float = 0.9, reach: float = 8.0) -> bytes:
+    """What the headset's depth sensor would send for a camera at C: a grid of `side`
+    by `side` points of the room, out to `half` (a tangent) on every side of where it
+    looks and no farther off than `reach`, as float32 x, y, z in WebXR's axes (the
+    headset app's Depth.cs)."""
+    across = (np.arange(side) + 0.5) / side * 2 * half - half
+    x, y = np.meshgrid(across, across)
+    points, _ = seen(C, np.stack([x.ravel(), y.ravel(), np.ones(side * side)], axis=1) @ R.T, rooms)
+    off = ((points - C) @ R)[:, 2]
+    points = points[(off >= 0.25) & (off <= reach)]
+    return (points * np.array([1.0, -1.0, -1.0])).astype(np.float32).tobytes()
 
 
 class Client:
@@ -180,6 +206,9 @@ def main():
     parser.add_argument("--order", choices=("grow", "first", "together"), default="grow",
                         help="with two rooms: add the second while the first trains (grow), "
                              "scan the first only, or scan both before training starts")
+    parser.add_argument("--depth", action="store_true",
+                        help="send what the headset's depth sensor would measure with each moment's "
+                             "photos, as the headset app does")
     parser.add_argument("--grow-at", type=float, default=0.33,
                         help="how far into the run to walk on, as a share of --steps")
     args = parser.parse_args()
@@ -230,6 +259,10 @@ def main():
             client.call(f"/scan/frame?id={scan_id}&side={side}&n={n}&t={t}{sizes}{given[side]}",
                         jpeg).read()
             size += len(jpeg)
+        if args.depth:
+            capture = depth_capture(*lenses["left"].pose(*head), rooms=args.rooms)
+            client.call(f"/scan/depth?id={scan_id}&t={t}", capture).read()
+            size += len(capture)
         return size
 
     started = time.time()
@@ -268,7 +301,10 @@ def main():
         status = client.json("/scan/status")
         if status.get("id") == scan_id and status["state"] != state:
             state = status["state"]
-            print(f"  scan: {state} {status.get('message', '')}", flush=True)
+            print(f"  scan: {state} {status.get('message', '')}"
+                  + (f" (first points: {status['points_from']})" if status.get("points_from") else ""), flush=True)
+            if status.get("depth"):
+                print(f"  the depth sensor beside the two cameras: {status['depth']}", flush=True)
         if state in ("training", "error"):
             break
         time.sleep(1)
@@ -333,7 +369,9 @@ def main():
         views = status.get("views", {})
         print(f"held out: {final['psnr']:.1f} dB over {final['views']} photos; {parts}")
         print(f"photos: {views.get('photos')} in the run, {views.get('added')} added while it trained, "
-              f"{views.get('seeded')} Gaussians started for them; {status['max_steps']} steps in all")
+              f"{views.get('seeded')} Gaussians started for them"
+              + (f" ({views.get('sensed')} photos by the depth sensor's distances)" if views.get("sensed") else "")
+              + f"; {status['max_steps']} steps in all; measuring took {status.get('took', {}).get('measure', 0):.0f} s")
 
 
 if __name__ == "__main__":

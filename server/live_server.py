@@ -40,7 +40,7 @@ from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
 from growth import (MomentSplit, Schedule, ViewSampler, borne_out, moment_of, pair_depths, photo_share,
-                    place_camera, seed_points, seeds_now, split_views, transform_scale,
+                    place_camera, seed_points, seeds_now, split_views, transform_scale, unsensed,
                     view_need)
 
 try:
@@ -232,7 +232,9 @@ def load_view(view: dict, folder: Path, max_size: int) -> dict:
     `view` names a file in `folder` and gives the camera that took it: fx, fy, cx, cy
     for the photo as it is in the file, and R (camera to world, nine numbers by rows)
     and C (the centre) in the capture's world in metres, as the scan's own cameras are
-    given in its COLMAP workspace.
+    given in its COLMAP workspace. It may bring `depth`: how far off things are in the
+    photo where the headset's depth sensor reached, as columns, rows (in the file's
+    pixels) and distances in metres, three numbers to a point.
     """
     name = str(view["name"])
     if Path(name).name != name or not name.lower().endswith((".jpg", ".jpeg", ".png")):
@@ -246,7 +248,13 @@ def load_view(view: dict, folder: Path, max_size: int) -> dict:
     C = np.asarray(view["C"], dtype=np.float64).reshape(3)
     if not (np.isfinite(R).all() and np.isfinite(C).all() and np.isfinite(K).all()):
         raise ValueError(f"photo {name} has a camera that is not a number")
-    return {"name": name, "image": image, "K": K, "R": R, "C": C,
+    sensed = None
+    if view.get("depth"):
+        values = np.asarray(view["depth"], dtype=np.float64).reshape(-1, 3)
+        values = values[np.isfinite(values).all(axis=1) & (values[:, 2] > 0)]
+        if len(values) >= 8:
+            sensed = (values[:, 0] * scale, values[:, 1] * scale, values[:, 2])
+    return {"name": name, "image": image, "K": K, "R": R, "C": C, "sensed": sensed,
             "small": cv2.resize(image, size, interpolation=cv2.INTER_AREA)}
 
 
@@ -281,6 +289,9 @@ class TrainConfig:
     # (growth.pair_depths). What they find farther than this many metres, where a
     # thing no longer shifts between them by enough to tell how far, is put this far.
     far_m: float = 30.0
+    # Whether new Gaussians are put at the distances the headset's depth sensor
+    # measured, for photos that bring them. Off: by the two cameras alone, as before.
+    depth: bool = True
     # The noise MCMC adds to the positions of faint Gaussians: times this, and none
     # moved further than `noise_most` times its own size (0: any distance).
     noise: float = 1.0
@@ -800,7 +811,8 @@ class Session:
         self.total_steps = cfg.max_steps  # grows with the photos
         self.box = None  # the box positions are sent in, for a run that takes more photos
         self.views = {"growing": False, "photos": 0, "added": 0, "held_out": 0,
-                      "seeded": 0, "moved": 0, "full": False, "at_cap": False, "cap": cfg.cap}
+                      "seeded": 0, "moved": 0, "full": False, "at_cap": False, "cap": cfg.cap,
+                      "sensed": 0}
         self.recorder: Recorder | None = None
         self.recording = ""  # name of the replay file, once the run has finished
         self.loader = loader
@@ -1050,12 +1062,29 @@ class Session:
                 self.recording = recorder.name
 
     def _measure(self, view: dict, placed: np.ndarray, twins: dict, scene: Scene,
-                 scale: float, width: int, height: int):
+                 scale: float, width: int, height: int, sensed: tuple | None = None):
         """How far away things are in a new photo, at the points of a grid, from the
         photo its twin camera took at the same moment (growth.pair_depths). Returns
         columns and rows on the small picture and distances in the scene's units, for
         the points that could be measured, or None with no twin or too few of them.
-        A thing too far off to say how far counts as measured: `far_m` away."""
+        A thing too far off to say how far counts as measured: `far_m` away.
+
+        With `sensed`, the photo's distances from the headset's depth sensor (columns
+        and rows on the photo, distances in the scene's units): those are returned, and
+        the two cameras measure only the points of the grid the sensor says nothing
+        near, which is what is out of its reach."""
+        known = None
+        if sensed is not None:
+            tall, wide = view["image"].shape[:2]
+            known = (sensed[0] * width / wide, sensed[1] * height / tall, sensed[2])
+        measured = self._pair(view, placed, twins, scene, scale, width, height, sensed)
+        if known is None or measured is None:
+            return known if measured is None else measured
+        return tuple(np.concatenate([a, b]) for a, b in zip(known, measured))
+
+    def _pair(self, view: dict, placed: np.ndarray, twins: dict, scene: Scene,
+              scale: float, width: int, height: int, sensed: tuple | None):
+        """_measure's distances from the two cameras."""
         side, _, number = Path(view["name"]).stem.partition("_")
         other_name = f"{'right' if side == 'left' else 'left'}_{number}.jpg"
         if side not in ("left", "right") or not number:
@@ -1075,6 +1104,11 @@ class Session:
         tall, wide = image.shape[:2]
         columns, rows = np.meshgrid(np.linspace(12, wide - 13, 40), np.linspace(12, tall - 13, 40))
         columns, rows = columns.ravel(), rows.ravel()
+        if sensed is not None:
+            left = unsensed(columns, rows, sensed[0], sensed[1], (wide - 25) / 39)
+            if left.sum() < 8:
+                return None
+            columns, rows = columns[left], rows[left]
         try:
             far = pair_depths(columns, rows, image, view["K"], placed, other_image, other_K,
                               other_placed, 0.3 * scale, self.cfg.far_m * scale, reach=6)
@@ -1162,7 +1196,11 @@ class Session:
             told = None
             if start > 0 and float(need.mean()) >= 0.02:
                 began = time.time()
-                told = self._measure(view, placed, twins, scene, scale, width, height)
+                sensed = view.get("sensed") if cfg.depth else None
+                if sensed is not None:
+                    sensed = (sensed[0], sensed[1], sensed[2] * scale)
+                    self.views["sensed"] += 1
+                told = self._measure(view, placed, twins, scene, scale, width, height, sensed)
                 self.took["measure"] += time.time() - began
                 measured += told is not None
             found = seed_points(need, drawn[:, :, 3], small, K, placed,

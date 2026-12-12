@@ -231,61 +231,172 @@ def write_colmap(out: Path, lenses: dict, frames: list, points: np.ndarray, colo
             f.write(struct.pack("<Q", 0))
 
 
-def read_depth(scan_dir: Path) -> list:
-    """Depth captures as (time, points [N, 3] in three.js room coordinates)."""
+# The headset's depth sensor lights the room itself and measures a bare wall as well as
+# anything, but only so far. Its distances are taken up to this many metres, and what the
+# two cameras measure between them past it. (Not measured on a headset yet: the summary
+# of a scan that brings depth says how the two agree, nearer and farther: depth_check.)
+DEPTH_REACH_M = 4.0
+DEPTH_NEAR_MS = 300.0  # a capture belongs to a photo taken within this of it
+
+
+def depth_world(points) -> np.ndarray:
+    """A depth capture as the headset sends it, float32 x, y, z in the room and in WebXR's
+    axes, in the COLMAP world; points that are not numbers left out."""
+    points = np.asarray(points, np.float32).reshape(-1, 3)
+    points = points[np.isfinite(points).all(axis=1)]
+    return points * np.array([1.0, -1.0, -1.0], np.float32)
+
+
+def read_depth(scan_dir: Path, until_ms: float | None = None) -> list:
+    """What the depth sensor measured during a scan, a capture with each photo moment:
+    (the moment, points [N, 3] in the COLMAP world, in metres), in order. With
+    `until_ms`, only captures from before that moment. A capture sent twice is read
+    once, and one cut short by a lost connection is left out."""
     path = scan_dir / "depth.bin"
-    captures = []
+    captures = {}
     if path.exists():
         data = path.read_bytes()
         offset = 0
         while offset + 12 <= len(data):
             t, count = struct.unpack_from("<dI", data, offset)
             offset += 12
-            points = np.frombuffer(data, np.float32, count * 3, offset).reshape(-1, 3)
+            if offset + count * 12 > len(data):
+                break
+            if t not in captures and (until_ms is None or t < until_ms):
+                captures[t] = depth_world(np.frombuffer(data, np.float32, count * 3, offset))
             offset += count * 12
-            captures.append((t, points.astype(np.float64)))
-    return captures
+    return sorted(captures.items())
 
 
-def depth_points(captures: list, frames: list, lenses: dict, times: dict, images: Path,
-                 voxel: float = 0.015, limit: int = 150000):
-    """Starting points from the depth sensor, coloured by the photo taken at the same time.
+def capture_near(captures: list, t: float, within_ms: float = DEPTH_NEAR_MS):
+    """The points of the capture taken nearest the moment `t`, or None with none near."""
+    if not captures:
+        return None
+    at = bisect.bisect_left(captures, (t,))
+    near = [captures[i] for i in (at - 1, at) if 0 <= i < len(captures)]
+    moment, points = min(near, key=lambda capture: abs(capture[0] - t))
+    return points if abs(moment - t) <= within_ms else None
 
-    Each capture is projected into the left-camera photo nearest in time. Points that
-    photo does not see stay grey. One point is kept per `voxel`-sized cell.
+
+def depth_in_photo(points: np.ndarray, lens, R: np.ndarray, C: np.ndarray, reach: float):
+    """Where a capture's points are in a photo and how far off, for those the photo sees
+    and that are no farther than `reach`: columns, rows, and distances along the
+    camera's axis, and which of the points they are."""
+    cam = (np.asarray(points, np.float64) - C) @ R  # world -> camera
+    z = cam[:, 2]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u = lens.fx * cam[:, 0] / z + lens.cx
+        v = lens.fy * cam[:, 1] / z + lens.cy
+    seen = (z > 0.1) & (z <= reach) & (u >= 0) & (u <= lens.width - 1) & (v >= 0) & (v <= lens.height - 1)
+    return u[seen], v[seen], z[seen], np.flatnonzero(seen)
+
+
+def sensor_points(captures: list, frames: list, lenses: dict, times: dict, images: Path,
+                  reach: float = DEPTH_REACH_M, voxel: float = 0.03):
+    """Starting points from the depth sensor, in the colours of the photos.
+
+    Each capture is looked for in the left photo taken with it: a point that photo
+    sees, no farther than `reach` from its camera, is kept, in the photo's colour
+    there (grey where the photo cannot be read here). Then one point for each cell
+    `voxel` across, so that a wall looked at for a minute has no more than one looked
+    at for a second. Returns positions and colours.
     """
-    try:
-        from PIL import Image
-    except ImportError:
-        Image = None
+    none = np.zeros((0, 3)), np.zeros((0, 3), np.uint8)
     left = [(times[name], name, cid, R, C) for name, cid, R, C in frames if name.startswith("left")]
-    left = left or [(times[name], name, cid, R, C) for name, cid, R, C in frames]
-    stamps = np.array([item[0] for item in left])
+    if not left or not captures:
+        return none
     xyz, rgb = [], []
-    for t, points in captures:
-        world = points @ FLIP.T  # three.js room -> COLMAP world
-        colour = np.full(world.shape, 128, np.uint8)
-        _, name, cid, R, C = left[int(np.argmin(np.abs(stamps - t)))]
-        if Image is not None:
-            lens = lenses[cid]
-            cam = (world - C) @ R  # world -> camera
-            z = np.where(cam[:, 2] > 0.1, cam[:, 2], np.nan)
-            u = lens.fx * cam[:, 0] / z + lens.cx
-            v = lens.fy * cam[:, 1] / z + lens.cy
-            seen = (u >= 0) & (u < lens.width - 1) & (v >= 0) & (v < lens.height - 1)
-            if seen.any():
-                photo = np.asarray(Image.open(images / name).convert("RGB"))
-                colour[seen] = photo[v[seen].astype(int), u[seen].astype(int)]
-        xyz.append(world)
-        rgb.append(colour)
+    for t, name, cid, R, C in left:
+        points = capture_near(captures, t)
+        if points is None:
+            continue
+        u, v, _, which = depth_in_photo(points, lenses[cid], R, C, reach)
+        if not len(which):
+            continue
+        photo = read_photo(images / name)
+        colour = np.full((len(which), 3), 128, np.uint8)
+        if photo is not None:
+            tall, wide = photo.shape[:2]
+            colour = photo[np.clip(np.rint(v * tall / lenses[cid].height).astype(int), 0, tall - 1),
+                           np.clip(np.rint(u * wide / lenses[cid].width).astype(int), 0, wide - 1)]
+        xyz.append(points[which].astype(np.float64))
+        rgb.append(colour.astype(np.uint8))
+    if not xyz:
+        return none
     xyz, rgb = np.concatenate(xyz), np.concatenate(rgb)
-    # Prefer coloured points when several fall in one cell.
-    order = np.argsort((rgb == 128).all(axis=1), kind="stable")
-    xyz, rgb = xyz[order], rgb[order]
     _, first = np.unique(np.floor(xyz / voxel).astype(np.int64), axis=0, return_index=True)
-    if len(first) > limit:
-        first = np.random.default_rng(0).choice(first, limit, replace=False)
     return xyz[first], rgb[first]
+
+
+def depth_check(captures: list, frames: list, lenses: dict, times: dict, images: Path,
+                moments_most: int = 24, tried: int = 400) -> dict:
+    """How the depth sensor and the two cameras agree, where both measure a thing: the
+    one check there is on either, short of a tape measure.
+
+    For some moments of the scan, the capture's points are found in the left photo and
+    the two cameras measure the same places (growth.pair_depths). Says, for points
+    the sensor puts nearer than 2 m, 2 to 4 m and 4 to 8 m off: how many were
+    compared, the median of the cameras' distance over the sensor's, and the share
+    that agree within 15%. Sensor points the wrong way up or in the wrong axes agree
+    nowhere; a sensor that is good near and poor far shows where it stops being good.
+    """
+    twins = {}
+    for frame in frames:
+        side, _, number = Path(frame[0]).stem.partition("_")
+        twins.setdefault(number, {})[side] = frame
+    moments = [pair for pair in twins.values() if "left" in pair and "right" in pair
+               and capture_near(captures, times[pair["left"][0]]) is not None]
+    if not moments:
+        return {}
+    moments = [moments[int(i)] for i in np.linspace(0, len(moments) - 1, min(len(moments), moments_most))]
+    rng = np.random.default_rng(0)
+
+    def matrix(lens, wide, tall):
+        return np.array([[lens.fx * wide / lens.width, 0.0, lens.cx * wide / lens.width],
+                         [0.0, lens.fy * tall / lens.height, lens.cy * tall / lens.height], [0.0, 0.0, 1.0]])
+
+    def placed(R, C):
+        pose = np.eye(4)
+        pose[:3, :3], pose[:3, 3] = R, C
+        return pose
+
+    sensed, measured = [], []
+    for pair in moments:
+        (name, cid, R, C), (other_name, other_cid, other_R, other_C) = pair["left"], pair["right"]
+        image, other = read_photo(images / name), read_photo(images / other_name)
+        if image is None or other is None:
+            return {}
+        u, v, z, _ = depth_in_photo(capture_near(captures, times[name]), lenses[cid], R, C, 8.0)
+        if len(z) > tried:
+            pick = rng.choice(len(z), tried, replace=False)
+            u, v, z = u[pick], v[pick], z[pick]
+        if not len(z):
+            continue
+        tall, wide = image.shape[:2]
+        u, v = u * wide / lenses[cid].width, v * tall / lenses[cid].height
+        inside = (u >= 12) & (u <= wide - 13) & (v >= 12) & (v <= tall - 13)
+        u, v, z = u[inside], v[inside], z[inside]
+        try:
+            told = pair_depths(u, v, image, matrix(lenses[cid], wide, tall), placed(R, C), other,
+                               matrix(lenses[other_cid], *other.shape[1::-1]), placed(other_R, other_C),
+                               0.3, 30.0, reach=6)
+        except Exception:
+            traceback.print_exc()
+            return {}
+        sure = np.isfinite(told)
+        sensed.append(z[sure])
+        measured.append(told[sure])
+    if not sensed:
+        return {}
+    sensed, measured = np.concatenate(sensed), np.concatenate(measured)
+    report = {}
+    for name, low, high in (("under 2 m", 0.0, 2.0), ("2 to 4 m", 2.0, 4.0), ("4 to 8 m", 4.0, 8.0)):
+        band = (sensed > low) & (sensed <= high)
+        if band.sum() >= 5:
+            ratio = measured[band] / sensed[band]
+            report[name] = {"points": int(band.sum()), "cameras_over_sensor": round(float(np.median(ratio)), 3),
+                            "within_15pc": round(float((np.abs(ratio - 1.0) <= 0.15).mean()), 3)}
+    return report
 
 
 def read_photo(path: Path):
@@ -303,90 +414,26 @@ def read_photo(path: Path):
         return None
 
 
-# How many points a scan without the depth sensor starts from.
+# How many points a scan starts from.
 FIRST_POINTS = 40000
-
-
-def pair_points(frames: list, lenses: dict, images: Path, tried: int = 200000, far: float = 30.0,
-                moments_most: int = 200):
-    """Starting points from the headset's two cameras, in the colours of the photos.
-
-    The two photos of a moment are taken 6 cm apart, and how far a thing is shows in
-    how much it shifts between them (growth.pair_depths). Points of a grid over the
-    left photo are put where they are measured to be, and those that cannot be
-    measured (a bare wall) are left out: the Gaussians of the edges round a wall grow
-    over it, as they do from the points of a photogrammetry, and a point put there by
-    guess would only have to be trained away. What is too far off to say how far is
-    put `far` metres off, the same as for a photo added later (the training server's
-    `far_m`).
-
-    About `tried` points are tried over all the moments, of which `moments_most` at
-    most are looked at, evenly through the scan; a third of them are measured in a
-    place with things in it, a fifth between bare walls. Returns positions and
-    colours: none when the photos cannot be read here or no moment has both photos.
-    """
-    none = np.zeros((0, 3)), np.zeros((0, 3), np.uint8)
-    twins = {}
-    for frame in frames:
-        side, _, number = Path(frame[0]).stem.partition("_")
-        twins.setdefault(number, {})[side] = frame
-    moments = [pair for pair in twins.values() if "left" in pair and "right" in pair]
-    if not moments:
-        return none
-    moments = [moments[int(i)] for i in np.linspace(0, len(moments) - 1, min(len(moments), moments_most))]
-    across = int(np.clip(math.sqrt(tried / len(moments)), 8, 40))
-    rng = np.random.default_rng(0)
-
-    def matrix(lens):
-        return np.array([[lens.fx, 0.0, lens.cx], [0.0, lens.fy, lens.cy], [0.0, 0.0, 1.0]])
-
-    def placed(R, C):
-        pose = np.eye(4)
-        pose[:3, :3], pose[:3, 3] = R, C
-        return pose
-
-    xyz, rgb = [], []
-    for pair in moments:
-        (name, cid, R, C), (other_name, other_cid, other_R, other_C) = pair["left"], pair["right"]
-        image, other = read_photo(images / name), read_photo(images / other_name)
-        if image is None or other is None:
-            continue
-        tall, wide = image.shape[:2]
-        cell = (wide - 24) / across, (tall - 24) / across
-        columns, rows = np.meshgrid(12 + (np.arange(across) + 0.5) * cell[0],
-                                    12 + (np.arange(across) + 0.5) * cell[1])
-        columns = columns.ravel() + rng.uniform(-0.5, 0.5, across * across) * cell[0]
-        rows = rows.ravel() + rng.uniform(-0.5, 0.5, across * across) * cell[1]
-        K = matrix(lenses[cid])
-        try:
-            told = pair_depths(columns, rows, image, K, placed(R, C), other, matrix(lenses[other_cid]),
-                               placed(other_R, other_C), 0.3, far, reach=6)
-        except Exception:  # a scan is never lost to this: its points are put by guess
-            traceback.print_exc()
-            return none
-        sure = borne_out(columns, rows, told, 8.0, 2.5 * max(cell))
-        columns, rows, told = columns[sure], rows[sure], told[sure]
-        rays = np.stack([(columns - K[0, 2]) / K[0, 0], (rows - K[1, 2]) / K[1, 1], np.ones(len(told))], axis=1)
-        xyz.append((rays * told[:, None]) @ np.asarray(R).T + np.asarray(C))
-        rgb.append(image[np.clip(np.rint(rows).astype(int), 0, tall - 1), np.clip(np.rint(columns).astype(int), 0, wide - 1)])
-    if not xyz:
-        return none
-    return np.concatenate(xyz), np.concatenate(rgb).astype(np.uint8)
 
 
 def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: float,
                     window_ms: float = 200.0, copy_images: bool = True,
                     until_ms: float | None = None, later: tuple | None = None,
-                    track: bool = False, pairs: bool = True) -> dict:
+                    track: bool = False, depth: bool = True) -> dict:
     """Pair every received frame with its camera pose and write the COLMAP workspace.
     With `until_ms`, only the frames taken before that moment: the scan as it was when
     it was finished, without the photos added after. `later` is (a moment, a latency):
     frames taken from that moment on are paired by that latency instead. `track` pairs
     every photo with the head's path, also one that came with its own head (head_of).
 
-    The scan's first points, FIRST_POINTS of them, are where its two cameras measure
-    things to be (pair_points), and where those are fewer the rest are anywhere along
-    the view rays; without `pairs`, or with next to none measured, all of them are."""
+    The scan's first points, FIRST_POINTS of them: where the depth sensor measured the
+    room to be (sensor_points), if the scan brought depth and `depth` is left on, and
+    for the rest, or for all of them on a scan with no depth, anywhere along the view
+    rays. (Starting them where the two cameras measure things to be was tried, on a
+    hallway, a hall and a walk outdoors replayed, and made the held-out photos no
+    better: -0.33, -0.04 and +0.03 dB, with a replay's own scatter at 0.1.)"""
     history = PoseHistory(read_poses(scan_dir))
     records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
     if out.exists():
@@ -415,41 +462,39 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
     if len(frames) < 8:
         raise ValueError(f"only {len(frames)} usable frames ({dropped} had no head pose)")
 
-    captures = read_depth(scan_dir)
-    measured, points = 0, []
-    if sum(len(points) for _, points in captures) >= 3000:
-        points, colours = depth_points(captures, frames, lenses, times, scan_dir / "frames")
-        seeded = "depth sensor"
+    # The first points: where the depth sensor measured the room to be, as far as it
+    # reaches, on a scan that brought depth.
+    images = scan_dir / "frames"
+    captures = read_depth(scan_dir, None if until_ms is None else until_ms + latency_ms) if depth else []
+    points, colours = sensor_points(captures, frames, lenses, times, images)
     if len(points) < 3000:
-        points, colours = pair_points(frames if pairs else [], lenses, scan_dir / "frames")
-        seeded = "the two cameras"
-        rng = np.random.default_rng(0)
-        if len(points) < 3000:
-            points, colours, seeded = np.zeros((0, 3)), np.zeros((0, 3), np.uint8), "random"
-        elif len(points) > FIRST_POINTS:
-            keep = rng.choice(len(points), FIRST_POINTS, replace=False)
-            points, colours = points[keep], colours[keep]
-        measured = len(points)
-        if measured < FIRST_POINTS:
-            # The rest, or all of them: along the view rays, where the cameras were
-            # looking. A run grows from the number it starts with, and later photos
-            # are given Gaussians in proportion to it, so a scan between bare walls,
-            # where little can be measured, starts with as many as any other.
-            pick = rng.integers(0, len(frames), FIRST_POINTS - measured)
-            centres = np.stack([frames[i][3] for i in pick])
-            forward = np.stack([frames[i][2][:, 2] for i in pick])
-            side_step = np.stack([frames[i][2][:, 0] for i in pick]) * rng.uniform(-0.6, 0.6, (len(pick), 1))
-            up_step = np.stack([frames[i][2][:, 1] for i in pick]) * rng.uniform(-0.6, 0.6, (len(pick), 1))
-            depth = rng.uniform(0.3, 3.0, (len(pick), 1))
-            points = np.concatenate([points, centres + (forward + side_step + up_step) * depth])
-            colours = np.concatenate([colours, rng.integers(90, 170, (len(pick), 3)).astype(np.uint8)])
+        points, colours = np.zeros((0, 3)), np.zeros((0, 3), np.uint8)
+    seeded = "depth sensor" if len(points) else "random"
+    rng = np.random.default_rng(0)
+    if len(points) > FIRST_POINTS:
+        keep = rng.choice(len(points), FIRST_POINTS, replace=False)
+        points, colours = points[keep], colours[keep]
+    sensed = len(points)
+    if len(points) < FIRST_POINTS:
+        # The rest, or all of them: along the view rays, where the cameras were
+        # looking. A run grows from the number it starts with, and later photos are
+        # given Gaussians in proportion to it, so a scan between bare walls, where
+        # little can be measured, starts with as many as any other.
+        pick = rng.integers(0, len(frames), FIRST_POINTS - len(points))
+        centres = np.stack([frames[i][3] for i in pick])
+        forward = np.stack([frames[i][2][:, 2] for i in pick])
+        side_step = np.stack([frames[i][2][:, 0] for i in pick]) * rng.uniform(-0.6, 0.6, (len(pick), 1))
+        up_step = np.stack([frames[i][2][:, 1] for i in pick]) * rng.uniform(-0.6, 0.6, (len(pick), 1))
+        along = rng.uniform(0.3, 3.0, (len(pick), 1))
+        points = np.concatenate([points, centres + (forward + side_step + up_step) * along])
+        colours = np.concatenate([colours, rng.integers(90, 170, (len(pick), 3)).astype(np.uint8)])
     write_colmap(out / "sparse" / "0", lenses, frames, points, colours)
 
     cams = np.stack([frame[3] for frame in frames])
     summary = {
         "source": "WebXR scan", "frames": len(frames), "dropped": dropped,
         "latency_ms": latency_ms, "points": int(len(points)), "points_from": seeded,
-        "points_measured": int(measured),
+        "points_sensed": int(sensed),
         "depth_captures": len(captures),
         "coloured_points": int((colours != 128).any(axis=1).sum()),
         "camera_extent_m": np.round(cams.max(0) - cams.min(0), 2).tolist(),
@@ -457,6 +502,9 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
         "anchored": True,
         "world": "COLMAP; y down (gravity), metres; three.js world times diag(1, -1, -1)",
     }
+    if captures:
+        # How the sensor and the two cameras agree where both measure a thing.
+        summary["depth_check"] = depth_check(captures, frames, lenses, times, images)
     (out / "quest_capture.json").write_text(json.dumps(summary, indent=2))
     return summary
 
@@ -499,6 +547,15 @@ def lens_in_head(calibration: dict, width: int, height: int, side: str = "left")
     return {"p": (FLIP @ C).tolist(), "q": [x, y, z, w], "fov": fov, "aspect": width / height}
 
 
+def first_points(summary: dict) -> dict:
+    """For a scan's status: what its first points were put by, and, on a scan that
+    brought depth, how the sensor and the two cameras agree (depth_check)."""
+    said = {"points_from": summary.get("points_from", "")}
+    if summary.get("depth_check"):
+        said["depth"] = summary["depth_check"]
+    return said
+
+
 class TopUp:
     """Photos taken after a scan was finished, while it trains: each is given its pose
     and handed to the training server, which adds it to the run in progress.
@@ -518,8 +575,13 @@ class TopUp:
 
     def __init__(self, scan_id: str, scan_dir: Path, out: Path, calibration: dict,
                  latency_ms: float, upstream: tuple, window_ms: float = 200.0,
-                 patience_s: float = 15.0, track: bool = False):
+                 patience_s: float = 15.0, track: bool = False, depth: bool = True):
         self.scan_id, self.scan_dir, self.out = scan_id, scan_dir, out
+        # What the depth sensor measured, capture by capture, the scan's own and those
+        # that come with the photos added: a photo is passed on with the distances of
+        # the capture taken with it. None: depth is not used for this run.
+        self.captures = read_depth(scan_dir) if depth else None
+        self.sensed = 0  # photos passed on with distances from the sensor
         self.track = track  # pair every photo with the path, also one that brings its head
         self.calibration, self.latency_ms, self.window_ms = calibration, latency_ms, window_ms
         self.upstream, self.patience_s = upstream, patience_s
@@ -543,7 +605,21 @@ class TopUp:
 
     def report(self) -> dict:
         return {"open": self.open, "added": self.added, "waiting": len(self.waiting),
-                "dropped": self.dropped, "reason": self.reason}
+                "dropped": self.dropped, "reason": self.reason, "with_depth": self.sensed}
+
+    def depth(self, t: float, points: np.ndarray):
+        """A depth capture that came with a photo added while the scan trains."""
+        with self.lock:
+            if self.captures is not None and not any(t == moment for moment, _ in self.captures[-8:]):
+                bisect.insort(self.captures, (t, points), key=lambda capture: capture[0])
+
+    def _depth_due(self, record: dict, came: float, now: float) -> bool:
+        """Whether to hold a photo back a moment for its depth capture, which is sent
+        beside it and can arrive after it: only on a scan that brings depth, while no
+        capture near the photo or after it has come, and not for long."""
+        if not self.captures or now - came > 2.0:
+            return False
+        return record["t"] > self.captures[-1][0] + DEPTH_NEAR_MS
 
     def photo(self, record: dict):
         with self.lock:
@@ -578,11 +654,23 @@ class TopUp:
             if head is None:
                 self.dropped += 1
                 continue
+            if self._depth_due(record, came, now):
+                still.append((record, came))
+                continue
             lens = self._lens(record)
             R, C = lens.pose(*head)
             name = f"{record['side']}_{record['n']:04d}.jpg"
-            ready.append({"name": name, "fx": lens.fx, "fy": lens.fy, "cx": lens.cx, "cy": lens.cy,
-                          "R": R.reshape(-1).tolist(), "C": C.tolist()})
+            view = {"name": name, "fx": lens.fx, "fy": lens.fy, "cx": lens.cx, "cy": lens.cy,
+                    "R": R.reshape(-1).tolist(), "C": C.tolist()}
+            points = capture_near(self.captures, record["t"]) if self.captures else None
+            if points is not None:
+                # How far off things are in this photo, where the depth sensor reached:
+                # columns, rows and distances, three numbers to a point.
+                u, v, z, _ = depth_in_photo(points, lens, R, C, DEPTH_REACH_M)
+                if len(z) >= 8:
+                    view["depth"] = np.round(np.stack([u, v, z], axis=1), 3).ravel().tolist()
+                    self.sensed += 1
+            ready.append(view)
         self.waiting = still
         return ready
 
@@ -681,13 +769,20 @@ class Scans:
         return topup.path(poses)
 
     def add_depth(self, scan_id: str, t: float, data: bytes):
-        """One depth capture: float32 x, y, z triples in three.js room coordinates."""
+        """One capture of the headset's depth sensor, taken with the photos of the
+        moment `t`: float32 x, y, z triples, points in the room in WebXR's axes. Kept
+        with the scan (depth.bin: the moment, how many points, the points), and given
+        to the run in progress when the scan is training and takes more photos."""
+        if not math.isfinite(t) or len(data) % 12 or not data:
+            raise ValueError("bad depth capture")
         scan_dir = self._dir(scan_id)
         scan_dir.mkdir(parents=True, exist_ok=True)
-        count = len(data) // 12
         with self.lock:
             with open(scan_dir / "depth.bin", "ab") as f:
-                f.write(struct.pack("<dI", t, count) + data[: count * 12])
+                f.write(struct.pack("<dI", t, len(data) // 12) + data)
+            topup = self.topup
+        if topup is not None and topup.scan_id == scan_dir.name:
+            topup.depth(t, depth_world(np.frombuffer(data, np.float32)))
 
     def finish(self, scan_id: str, poses: list, options: dict):
         scan_dir = self._dir(scan_id)
@@ -707,8 +802,9 @@ class Scans:
         that are passed on as they are; `"speed"` plays a walk faster than it was;
         `"later_latency_ms"` pairs the photos added with the head's path by another
         latency than the scan's own; `"track"` pairs every photo with the path, also
-        those that came with the head at their own moment (head_of); `"pairs": false`
-        starts the scan from points put by guess, not measured (build_workspace)."""
+        those that came with the head at their own moment (head_of); `"depth": false`
+        leaves what the scan's depth sensor measured out of it altogether, the first
+        points and the photos added alike (build_workspace, TopUp)."""
         scan_dir = self._dir(scan_id)
         if not (scan_dir / "frames.jsonl").exists() or not (scan_dir / "poses.json").exists():
             raise ValueError(f"nothing is kept of a scan {scan_dir.name}")
@@ -731,7 +827,7 @@ class Scans:
             track = bool(options.get("track"))
             summary = build_workspace(scan_dir, out, self.calibration, latency, until_ms=until,
                                       later=(finished, later_latency), track=track,
-                                      pairs=bool(options.get("pairs", True)))
+                                      depth=bool(options.get("depth", True)))
             start = {"scene": name, "max_steps": int(options.get("steps", self.steps)), "record": False}
             if "cap" in options:
                 start["cap"] = max(10_000, min(int(options["cap"]), 1_000_000))
@@ -744,11 +840,11 @@ class Scans:
             connection.close()
             if not reply.get("ok"):
                 raise RuntimeError(reply.get("error", "the training server refused the scene"))
-            self._set(name, "training", frames=summary["frames"])
+            self._set(name, "training", frames=summary["frames"], **first_points(summary))
             if not walk:
                 return
             topup = TopUp(name, scan_dir, out, self.calibration, later_latency, self.upstream,
-                          track=track)
+                          track=track, depth=bool(options.get("depth", True)))
             self.topup = topup
             records = [json.loads(line) for line in (scan_dir / "frames.jsonl").read_text().splitlines() if line]
             later = sorted((r for r in records if r["t"] - latency >= until), key=lambda r: (r["t"], r["side"]))
@@ -812,7 +908,7 @@ class Scans:
             if grow:
                 self.topup = TopUp(scan_id, scan_dir, out, self.calibration,
                                    float(options.get("latency_ms", self.latency_ms)), self.upstream)
-            self._set(scan_id, "training", frames=summary["frames"])
+            self._set(scan_id, "training", frames=summary["frames"], **first_points(summary))
         except Exception as error:
             traceback.print_exc()
             self._set(scan_id, "error", message=str(error)[:300])

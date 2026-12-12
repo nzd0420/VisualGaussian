@@ -8,7 +8,9 @@ What is checked, on any computer with numpy:
   server/growth.py      the run's length and learning rate, which photo is trained on
                         next, which photos are held out, a new photo's camera in the
                         scene's coordinates, and where new Gaussians are put
-  scripts/webxr_scan.py a head path that arrives in pieces gives the same poses as one
+  scripts/webxr_scan.py what the headset's depth sensor measured is kept with the scan,
+                        found in the photos it was taken with, and starts the scan and
+                        goes on with the photos added; a head path that arrives in pieces gives the same poses as one
                         that arrives whole; photos sent after a scan was finished wait
                         for their piece of the path, get the pose the scan itself would
                         have given them, and are handed to the training server (played
@@ -39,7 +41,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import webxr_scan  # noqa: E402
 from growth import (MomentSplit, Schedule, ViewSampler, borne_out, pair_depths, photo_share,  # noqa: E402
-                    place_camera, seed_points, seeds_now, split_views, transform_scale, view_need)
+                    place_camera, seed_points, seeds_now, split_views, transform_scale, unsensed,
+                    view_need)
 from webxr_scan import Lens, PoseHistory, Scans  # noqa: E402
 
 checks = 0
@@ -337,8 +340,8 @@ def seeds():
     check(len(put[0]) == 500 and put[0][:, 2].min() > 27.0,
           "Gaussians for the horizon are put far off, not within reach of the hand")
 
-    # A scan's first points are measured the same way (webxr_scan.pair_points): the wall
-    # 2 m off, photographed by both cameras at one moment, gives points 2 m off.
+    # The same wall, photographed by both cameras at one moment and measured by the
+    # headset's depth sensor (webxr_scan.sensor_points, depth_check).
     folder = Path(tempfile.mkdtemp(prefix="growth-check-"))
     try:
         for name, picture in (("left_0000.png", one), ("right_0000.png", other)):
@@ -346,19 +349,29 @@ def seeds():
         if webxr_scan.read_photo(folder / "left_0000.png") is not None:  # with something to read photos by
             glass = types.SimpleNamespace(fx=focal, fy=focal, cx=side / 2, cy=side / 2)
             moment = [("left_0000.png", 1, np.eye(3), np.zeros(3)), ("right_0000.png", 2, np.eye(3), np.array([gap, 0.0, 0.0]))]
-            points, shades = webxr_scan.pair_points(moment, {1: glass, 2: glass}, folder)
-            check(len(points) > 1000 and np.abs(points[:, 2] - wall).max() < 0.1,
-                  "a scan's first points are where its two cameras measure the wall to be")
+            # The depth sensor measured the same wall: its points are found in the photo,
+            # take its colours, and agree with what the two cameras measure there.
+            glass.width = glass.height = side
+            on_wall = np.column_stack([rng.uniform(-0.35, 0.35, 300), rng.uniform(-0.35, 0.35, 300), np.full(300, wall)])
+            captures, times = [(0.0, on_wall.astype(np.float32))], {"left_0000.png": 0.0, "right_0000.png": 0.0}
+            points, shades = webxr_scan.sensor_points(captures, moment, {1: glass, 2: glass}, times, folder)
             u = np.rint(points[:, 0] / points[:, 2] * focal + side / 2).astype(int)
             v = np.rint(points[:, 1] / points[:, 2] * focal + side / 2).astype(int)
-            check((shades == one[v, u].astype(np.uint8)).all(), "in the colours of the photo")
-            check(len(webxr_scan.pair_points(moment[:1], {1: glass, 2: glass}, folder)[0]) == 0,
-                  "a moment with one photo gives none")
+            check(200 < len(points) <= 300 and close(points[:, 2], wall, 1e-5) and (shades == one[v, u].astype(np.uint8)).all(),
+                  "the depth sensor's points start a scan where they are, one to a 3 cm cell, in the photo's colours")
+            check(len(webxr_scan.sensor_points(captures, moment, {1: glass, 2: glass}, times, folder, reach=1.5)[0]) == 0,
+                  "but not those past the sensor's reach")
+            agree = webxr_scan.depth_check(captures, moment, {1: glass, 2: glass}, times, folder)
+            check(list(agree) == ["under 2 m"] and agree["under 2 m"]["points"] > 100
+                  and abs(agree["under 2 m"]["cameras_over_sensor"] - 1.0) < 0.05
+                  and agree["under 2 m"]["within_15pc"] > 0.95,
+                  f"the sensor and the two cameras agree on a wall both measure: {agree}")
+            nearer = [(0.0, (on_wall * 0.6).astype(np.float32))]  # a sensor that reads 40% short
+            wrong = webxr_scan.depth_check(nearer, moment, {1: glass, 2: glass}, times, folder)["under 2 m"]
+            check(wrong["within_15pc"] < 0.05 and abs(wrong["cameras_over_sensor"] - 1 / 0.6) < 0.1,
+                  f"and a sensor that is out is seen to be: {wrong}")
         (folder / "left_0000.png").write_bytes(b"not a photo")
-        check(len(webxr_scan.pair_points([("left_0000.png", 1, np.eye(3), np.zeros(3)),
-                                          ("right_0000.png", 2, np.eye(3), np.array([gap, 0.0, 0.0]))],
-                                         {1: None, 2: None}, folder)[0]) == 0,
-              "nor does a photo that cannot be read")
+        check(webxr_scan.read_photo(folder / "left_0000.png") is None, "what is not a photo is not read as one")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -494,7 +507,7 @@ def topup(folder: Path):
     check(scans.status.get("state") == "training", f"the scan is built and started: {scans.status}")
     check(upstream.started == [{"scene": scan_id, "max_steps": 3000, "record": False, "grow": True}],
           "and the run is asked to take more photos")
-    check(scans.report()["topup"] == {"open": True, "added": 0, "waiting": 0, "dropped": 0, "reason": ""},
+    check(scans.report()["topup"] == {"open": True, "added": 0, "waiting": 0, "dropped": 0, "reason": "", "with_depth": 0},
           "which the scan's status says")
 
     # Six more moments. Their photos come before the path does: they wait.
@@ -535,22 +548,8 @@ def topup(folder: Path):
     summary = webxr_scan.build_workspace(webxr_scan.CAPTURES / scan_id, folder / "again",
                                          scans.calibration, scans.latency_ms)
     check(summary["frames"] == 32 and summary["dropped"] == 0, "the scan built again has every photo")
-    check(summary["points_from"] == "random" and summary["points"] == 40000 and summary["points_measured"] == 0,
-          "and, its photos not being ones that can be read, its first points by guess")
-    # However many its two cameras measure, a scan starts from the same number of points:
-    # the measured ones, and guesses for the rest.
-    real = webxr_scan.pair_points
-    try:
-        for found, kept in ((5000, 5000), (60000, 40000), (2000, 0)):
-            webxr_scan.pair_points = lambda *a, found=found, **k: (np.full((found, 3), 7.0), np.full((found, 3), 9, np.uint8))
-            summary = webxr_scan.build_workspace(webxr_scan.CAPTURES / scan_id, folder / "again",
-                                                 scans.calibration, scans.latency_ms)
-            check(summary["points"] == 40000 and summary["points_measured"] == kept
-                  and summary["points_from"] == ("the two cameras" if kept else "random"),
-                  f"a scan with {found} points measured starts from 40000, {kept} of them measured: {summary['points_measured']}")
-    finally:
-        webxr_scan.pair_points = real
-
+    check(summary["points_from"] == "random" and summary["points"] == 40000 and summary["points_sensed"] == 0,
+          "and, having brought no depth, its first points by guess")
     # A photo taken where the path has a gap is dropped; one the path never reaches waits.
     send(30)
     scans.add_path(scan_id, path_rows(30 * 450.0 + 300.0, 30 * 450.0 + 900.0))
@@ -585,6 +584,118 @@ def topup(folder: Path):
     upstream.server.shutdown()
 
 
+def sensor(folder: Path):
+    """A scan that brings what the headset's depth sensor measured: at every moment, a
+    wall 2 m in front of the left camera."""
+    grid_u, grid_v = [a.ravel() for a in np.meshgrid(np.linspace(12, 628, 40), np.linspace(12, 628, 40))]
+    left = unsensed(grid_u, grid_v, np.array([100.0, 300.0]), np.array([100.0, 300.0]), 16.0)
+    check(left.sum() == 1600 - 7 and not left[(np.abs(grid_u - 100) < 10) & (np.abs(grid_v - 100) < 10)].any(),
+          "the two cameras are left the points of a photo the depth sensor says nothing near")
+    check(unsensed(grid_u, grid_v, np.zeros(0), np.zeros(0), 16.0).all(), "which is all of them with no depth")
+
+    webxr_scan.CAPTURES, webxr_scan.SCENES = folder / "captures", folder / "scenes"
+    upstream = Upstream()
+    scans = Scans(*upstream.address, ssh_host="", remote_dir="")
+    scan_id = "scan-depth"
+    intrinsics = {"left": {"fx": 868.0, "fy": 869.5, "cx": 644.3, "cy": 477.1},
+                  "right": {"fx": 866.2, "fy": 867.9, "cx": 636.8, "cy": 482.6}}
+    whole = PoseHistory(path_rows(-200.0, 20 * 450.0))
+    lens = Lens(scans.calibration["left"], 1280, 960, intrinsics["left"])
+    rng = np.random.default_rng(5)
+
+    def camera_at(n: int):
+        return lens.pose(*whole.at(n * 450.0 - scans.latency_ms))
+
+    def wall(n: int):
+        """600 points of the wall as the headset sends them, and as the camera sees them."""
+        R, C = camera_at(n)
+        seen = np.column_stack([rng.uniform(-0.8, 0.8, 600), rng.uniform(-0.6, 0.6, 600), np.full(600, 2.0)])
+        return ((C + seen @ R.T) @ webxr_scan.FLIP).astype(np.float32).tobytes(), seen
+
+    def send(n: int, depth: bool = True):
+        for side in ("left", "right"):
+            scans.add_frame(scan_id, side, n, n * 450.0, 1280, 960, f"{side} {n}".encode(), intrinsics[side])
+        if depth:
+            data, seen = wall(n)
+            scans.add_depth(scan_id, n * 450.0, data)
+            return seen
+
+    for bad in (b"", b"12345"):
+        try:
+            scans.add_depth(scan_id, 0.0, bad)
+            check(False, "a depth capture that is not points is refused")
+        except ValueError:
+            pass
+    seen = [send(n) for n in range(10)]
+    scan_dir = webxr_scan.CAPTURES / scan_id
+    scans.add_depth(scan_id, 3 * 450.0, wall(3)[0])  # one sent twice, a try that seemed lost
+    captures = webxr_scan.read_depth(scan_dir)
+    check([t for t, _ in captures] == [n * 450.0 for n in range(10)] and all(len(points) == 600 for _, points in captures),
+          "depth captures are kept with the scan, each once")
+    check(len(webxr_scan.read_depth(scan_dir, 4 * 450.0)) == 4, "up to a moment, those from before it")
+    check(webxr_scan.capture_near(captures, 450.0 + 100.0) is captures[1][1]
+          and webxr_scan.capture_near(captures, 30 * 450.0) is None and webxr_scan.capture_near([], 0.0) is None,
+          "a photo's capture is the one taken with it, and none if none was")
+    R, C = camera_at(3)
+    u, v, z, which = webxr_scan.depth_in_photo(captures[3][1], lens, R, C, 4.0)
+    check(len(z) == 600 and close(z, 2.0, 1e-4) and close(u, lens.fx * seen[3][:, 0] / 2.0 + lens.cx, 0.05)
+          and close(v, lens.fy * seen[3][:, 1] / 2.0 + lens.cy, 0.05),
+          "its points are where they are in the photo, as far off as they are")
+    check(len(webxr_scan.depth_in_photo(captures[3][1], lens, R, C, 1.5)[2]) == 0,
+          "and none is taken from past the sensor's reach")
+
+    scans.finish(scan_id, path_rows(-200.0, 10 * 450.0), {"steps": 3000, "topup": True})
+    deadline = time.time() + 20
+    while scans.status.get("state") not in ("training", "error") and time.time() < deadline:
+        time.sleep(0.05)
+    check(scans.status.get("state") == "training", f"a scan with depth is built and started: {scans.status}")
+    summary = json.loads((webxr_scan.SCENES / scan_id / "quest_capture.json").read_text())
+    check(summary["points_from"] == "depth sensor" and summary["points"] == 40000 and summary["depth_captures"] == 10
+          and 3000 < summary["points_sensed"] <= 6000,
+          f"its first points are where the sensor measured the wall, and guesses for the rest: {summary}")
+
+    # Four more moments, each with its depth: the photos are passed on with how far off
+    # things are in them.
+    seen += [send(n) for n in range(10, 14)]
+    found = scans.add_path(scan_id, path_rows(10 * 450.0, 14 * 450.0 + 400.0))
+    views = {view["name"]: view for body in upstream.views for view in body["views"]}
+    check(found["added"] == 8 and found["with_depth"] == 8 and len(views) == 8, f"photos added bring their depth: {found}")
+    for n in range(10, 14):
+        told = np.array(views[f"left_{n:04d}.jpg"]["depth"]).reshape(-1, 3)
+        check(len(told) == 600 and close(told[:, 2], 2.0, 2e-3)
+              and close(told[:, 0], lens.fx * seen[n][:, 0] / 2.0 + lens.cx, 0.1),
+              "as columns, rows and distances in the photo")
+        check(len(views[f"right_{n:04d}.jpg"]["depth"]) > 1500, "the other camera's photo too")
+
+    # A photo whose capture has not come yet waits a moment for it, and goes without it
+    # if it never comes.
+    send(14, depth=False)
+    found = scans.add_path(scan_id, path_rows(14 * 450.0 + 400.0, 15 * 450.0))
+    check(found["added"] == 8 and found["waiting"] == 2, f"a photo waits for its depth: {found}")
+    scans.add_depth(scan_id, 14 * 450.0, wall(14)[0])
+    found = scans.add_path(scan_id, [])
+    check(found["added"] == 10 and found["with_depth"] == 10 and found["waiting"] == 0, f"and goes when it has come: {found}")
+    send(15, depth=False)
+    scans.add_path(scan_id, path_rows(15 * 450.0, 16 * 450.0))
+    scans.topup.waiting = [(record, came - 3.0) for record, came in scans.topup.waiting]  # three seconds on
+    found = scans.add_path(scan_id, [])
+    check(found["added"] == 12 and found["with_depth"] == 10, f"or, with none coming, without: {found}")
+    last = [view for body in upstream.views for view in body["views"]][-1]
+    check("depth" not in last, "a photo with no capture near it brings no distances")
+
+    # Built again without the sensor: as a scan that brought no depth.
+    summary = webxr_scan.build_workspace(scan_dir, folder / "without", scans.calibration, scans.latency_ms, depth=False)
+    check(summary["points_from"] == "random" and summary["points_sensed"] == 0 and summary["depth_captures"] == 0,
+          "a scan built again with its depth left out starts by guess")
+    summary = webxr_scan.build_workspace(scan_dir, folder / "scan-only", scans.calibration, scans.latency_ms,
+                                         until_ms=10 * 450.0 - 100.0)
+    check(summary["frames"] == 20 and summary["depth_captures"] == 10, "and the scan as it was finished has its own ten captures")
+    with open(scan_dir / "depth.bin", "ab") as f:  # the last capture cut short, by a lost connection
+        f.write(struct.pack("<dI", 99.0, 600) + b"\0" * 100)
+    check(len(webxr_scan.read_depth(scan_dir)) == 15, "a capture cut short is left out")
+    upstream.server.shutdown()
+
+
 def main():
     schedule()
     sampler()
@@ -595,6 +706,7 @@ def main():
     folder = Path(tempfile.mkdtemp(prefix="growth-check-"))
     try:
         topup(folder)
+        sensor(folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print(f"growth check: {checks} checks passed")

@@ -214,9 +214,10 @@ def seed_points(need: np.ndarray, depth: np.ndarray, colours: np.ndarray, K: np.
     under `least` (the edges of things always need a little).
 
     Where: on rays through pixels picked in proportion to their need, in the photo's
-    colour there. How far along the ray, best first: as far as the headset's two
-    cameras measure the nearest pixel that they can measure (`told`: pixel columns,
-    rows and distances, from pair_depths), a bare wall taking the distance of the edge
+    colour there. How far along the ray, best first: as far as the nearest pixel is
+    whose distance is known (`told`: pixel columns, rows and distances, from the
+    headset's depth sensor where it reaches and from its two cameras past that,
+    pair_depths), a bare wall out of the sensor's reach taking the distance of the edge
     nearest it; where something close to right is drawn already, about as far as that
     is; and failing both anywhere from `near` to `far`, as a scan's first points are.
     Only the last is a guess, and a guess that is wrong stays in the air where it was
@@ -385,6 +386,25 @@ def borne_out(u: np.ndarray, v: np.ndarray, far: np.ndarray, beyond: float, with
     doubted = np.zeros(len(far), bool)
     doubted[at[beside < least]] = True
     return known & ~doubted
+
+
+def unsensed(u: np.ndarray, v: np.ndarray, sensed_u: np.ndarray, sensed_v: np.ndarray,
+             within: float) -> np.ndarray:
+    """Which points (`u`, `v`) of a photo the depth sensor says nothing about: true for
+    those with none of its points (`sensed_u`, `sensed_v`) within `within` pixels.
+
+    The headset's depth sensor measures what is within a few metres, bare walls
+    included, and its distances come with the photo. The two cameras are left to
+    measure only the rest of the photo: what is too far for the sensor, which is what
+    they alone can say anything of, and it is a sixth of a run's time not to measure
+    twice what the sensor has measured already.
+    """
+    u, v = np.asarray(u, np.float64), np.asarray(v, np.float64)
+    sensed_u, sensed_v = np.asarray(sensed_u, np.float64), np.asarray(sensed_v, np.float64)
+    if not len(sensed_u):
+        return np.ones(len(u), bool)
+    near = ((u[:, None] - sensed_u[None, :]) ** 2 + (v[:, None] - sensed_v[None, :]) ** 2).min(axis=1)
+    return near > within ** 2
 
 
 def photo_share(cap: int, photos: int, times: float = 2.0, most: float = math.inf) -> float:
