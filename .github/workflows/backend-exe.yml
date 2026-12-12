@@ -58,6 +58,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "the setup failed" }
           & "$env:DARKROOM_HOME\env\Scripts\python.exe" -c "import torch, gsplat, cv2, sklearn, pycolmap, imageio, tqdm, PIL, segno; print('torch', torch.__version__, 'cuda build', torch.version.cuda)"
           if ($LASTEXITCODE -ne 0) { throw "the environment does not import" }
+          # What training reaches for at its first render and "import gsplat" does not:
+          # gsplat's CUDA backend, and with it packaging and setuptools, which the 2.0
+          # exe's environment was made without. Whether the compiled part loads on a
+          # machine with no card is said here, not required.
+          & "$env:DARKROOM_HOME\env\Scripts\python.exe" -c "from gsplat.cuda import _backend; print('gsplat CUDA backend imports; compiled part', 'loaded' if _backend._C is not None else 'not loaded')"
+          if ($LASTEXITCODE -ne 0) { throw "gsplat's CUDA backend does not import" }
           if (-not (Test-Path "$env:DARKROOM_HOME\app\third_party\gsplat\examples\datasets\colmap.py")) { throw "no gsplat examples" }
           if (-not (Test-Path "$env:DARKROOM_HOME\app\scripts\always_on.py")) { throw "no server code" }
       - name: Try the servers' own checks in that environment
