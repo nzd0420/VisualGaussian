@@ -43,7 +43,7 @@ import webbrowser
 import zipfile
 from pathlib import Path
 
-VERSION = "3.1"
+VERSION = "3.2"
 FROZEN = getattr(sys, "frozen", False)
 # The server's code: inside the exe, or the checkout this file is in.
 PAYLOAD = Path(getattr(sys, "_MEIPASS", "")) / "payload" if FROZEN else Path(__file__).resolve().parent.parent
