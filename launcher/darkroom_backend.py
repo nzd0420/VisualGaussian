@@ -50,6 +50,10 @@ PAYLOAD = Path(getattr(sys, "_MEIPASS", "")) / "payload" if FROZEN else Path(__f
 sys.path.insert(0, str(PAYLOAD / "scripts"))
 import pair_code  # noqa: E402
 
+# The program's icon (make_icon.py draws it): the exe has it from the build, and the
+# windows wear it too, in place of Tk's own.
+ICON = (Path(getattr(sys, "_MEIPASS", "")) if FROZEN else Path(__file__).resolve().parent) / "darkroom.ico"
+
 HOME = Path(os.environ.get("DARKROOM_HOME") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Darkroom")
 APP = HOME / "app"          # the server's code, and what it keeps: scans, scenes, logs
 ENV = HOME / "env"          # its Python environment
@@ -339,6 +343,10 @@ def window():
 
     root = tk.Tk()
     root.title("Darkroom Backend")
+    try:
+        root.iconbitmap(default=str(ICON))  # for this window and those it opens
+    except tk.TclError:
+        pass
     root.geometry("780x640")
     root.minsize(640, 520)
     events = queue.Queue()  # from the working threads to the window
