@@ -40,8 +40,8 @@ from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
 from growth import (MomentSplit, Schedule, ViewSampler, borne_out, moment_of, pair_depths, photo_share,
-                    place_camera, seed_points, seeds_now, split_views, transform_scale, unsensed,
-                    view_need)
+                    place_camera, rows_left, seed_points, seeds_now, split_views, transform_scale,
+                    unsensed, view_need)
 
 try:
     from fused_ssim import fused_ssim
@@ -276,14 +276,15 @@ class TrainConfig:
     # A run that takes more photos while it goes (growth.py). Each photo to train on
     # makes the run `steps_per_view` longer and lets the scene have as many more
     # Gaussians as a photo of the scan has, `grow_times` over, so that it is as dense
-    # where the wearer went later as where the scan was made. `grow_most` times `cap`
-    # is the most it may come to, and `max_views` the most photos: the first for the
-    # headset that has to draw them, the second for this computer's memory.
+    # where the wearer went later as where the scan was made. There is no most it may
+    # come to but what the photos allow, unless `grow_most` gives one, in times `cap`
+    # (for a headset that cannot draw more); `max_views` is the most photos, for this
+    # computer's memory.
     grow: bool = False
     steps_per_view: int = 60
     grow_times: float = 1.5
     grow_each: int = 2000  # and never more than this many for one photo
-    grow_most: int = 4
+    grow_most: int = 0
     max_views: int = 1500
     # The Gaussians a new photo brings are put as far off as its two cameras measure
     # (growth.pair_depths). What they find farther than this many metres, where a
@@ -297,13 +298,11 @@ class TrainConfig:
     noise: float = 1.0
     noise_most: float = 0.0
     refine_every: int = 100  # Gaussians are moved and added every this many steps
-    # No Gaussians are added while more than this share of them is nearly transparent
-    # (unused): new places then get theirs from the faintest elsewhere.
-    spare: float = 0.5
-    # And of those that have faded out, no more are put beside the ones in use at one
-    # time than this share of the ones in use (0: all of them, as gsplat does). Each
-    # one put there halves the one it is put beside.
-    relocate_most: float = 0.05
+    # MCMC charges every Gaussian for its opacity and for its size, so that those the
+    # photos have no use for fade out. gsplat charges the mean over the Gaussians there
+    # are, which is the more for each one the fewer they are. Here each is charged what
+    # it would be in a scene of this many, however many there are.
+    charge_over: int = 600_000
     # What a run learns about its photos besides the scene (Fits). `pose_rate`: where
     # each moment's photos were really taken from, a step this large at first, in
     # radians and in metres alike (0: the cameras stay as given). `light_rate`: how
@@ -399,6 +398,32 @@ def reuse_splats(splats, optimizers, new: dict) -> int:
     return rows
 
 
+@torch.no_grad()
+def drop_faded(splats, optimizers, under: float):
+    """Take the Gaussians that have faded out (opacity `under` or less) out of the scene,
+    and out of what the optimizers remember. Returns the row each one left had before,
+    row for row (growth.rows_left: all but a few keep theirs), or None when none had
+    faded."""
+    alive = torch.sigmoid(splats["opacities"].data.flatten()) > under
+    rows = rows_left(alive.cpu().numpy())
+    if rows is None:
+        return None
+    rows = torch.from_numpy(rows).to(alive.device)
+    for name, optimizer in optimizers.items():
+        group = optimizer.param_groups[0]
+        old = group["params"][0]
+        kept = torch.nn.Parameter(old.detach()[rows])
+        state = optimizer.state.pop(old, None)
+        if state is not None:
+            for key, value in state.items():
+                if torch.is_tensor(value) and value.dim() > 0 and value.shape[0] == len(alive):
+                    state[key] = value[rows]
+            optimizer.state[kept] = state
+        group["params"] = [kept]
+        splats[name] = kept
+    return rows
+
+
 def own_rates(lead: torch.Tensor, step: int, slope: float, end: float) -> torch.Tensor:
     """Each Gaussian's own learning rate for its position at this step, as a share of
     the rate a run starts with.
@@ -442,61 +467,28 @@ def inherit_rates(lead: torch.Tensor, before: torch.Tensor, means: torch.Tensor)
 
 
 @torch.no_grad()
-def unused(splats) -> float:
-    """The share of the Gaussians that are nearly transparent (opacity under 0.02).
+def tidy(strategy, state, splats, optimizers, step: int, info):
+    """The MCMC strategy's turn after a step. Every so often it adds Gaussians beside
+    the ones there are, a twentieth more at a time, up to the room there is. Before it
+    does, the ones that have faded out (opacity 0.005 or less) are taken out of the
+    scene (drop_faded): returns the rows of those left, or None when all are.
 
-    A scene has only so much to show, and Gaussians past what it uses add nothing: each
-    one added halves another, and on a real walk (387 photos of a flat) the sum of all
-    opacities stayed at ten thousand whether there were 60,000 Gaussians or 570,000.
-    Once most are nearly transparent they fall under the opacity at which the strategy
-    takes a Gaussian for dead and moves it, most of the scene is moved every time, and
-    nothing holds: the loss went from 0.10 to 0.20 and the photos held out from 22 dB
-    to 11. So Gaussians are only added while those there are are in use.
+    The strategy itself would put each faded one beside one that has not faded. One
+    put beside another shares that one's opacity with it, so the scene looks the same,
+    and from then on there are two faint Gaussians where there was a solid one. With
+    more Gaussians than the scene uses, a great many fade out between one turn and the
+    next, the solid ones are halved again every turn, and nothing is left but haze: the
+    more fade, the more are moved, the more fade. A walk through several rooms gets
+    there sooner, each Gaussian being in few of the photos and so slow to grow solid
+    again. Taken out, they are gone, and how many the scene has is how many it uses.
+    They are taken out for as long as the run goes, also when it adds no more.
     """
-    opacity = torch.sigmoid(splats["opacities"])
-    return float((opacity < 0.02).float().mean())
-
-
-@torch.no_grad()
-def tidy(strategy, state, splats, optimizers, step: int, info, cfg: TrainConfig):
-    """The MCMC strategy's turn after a step: every so often it puts the Gaussians that
-    have faded out (opacity 0.005 or less) beside ones that have not, and adds more.
-    Two things are kept from it here.
-
-    It adds none while half of those there are go unused (`spare`).
-
-    And it moves only so many at a time (`relocate_most`). One put beside another
-    shares that one's opacity with it, so the scene looks the same, and from then on
-    there are two faint Gaussians where there was a solid one. With more Gaussians
-    than the scene uses, a great many fade out between one turn and the next, the
-    solid ones are halved again every turn, and nothing is left but haze: the more
-    fade, the more are moved, the more fade. A walk through several rooms gets there
-    sooner, each Gaussian being in few of the photos and so slow to grow solid again.
-    The rest of the faded stay where they are, doing nothing, until a new photo takes
-    them (see _take_in) or their turn comes. For the call they are made to look just
-    alive, and put back after it.
-    """
-    room = strategy.cap_max
-    stay = None
-    due = (strategy.refine_start_iter < step < strategy.refine_stop_iter
-           and step % strategy.refine_every == 0)
-    if due:
-        if unused(splats) > cfg.spare:
-            strategy.cap_max = min(room, len(splats["means"]))
-        if cfg.relocate_most > 0:
-            opacity = torch.sigmoid(splats["opacities"].data)
-            faded = (opacity <= strategy.min_opacity).nonzero().flatten()
-            most = int(cfg.relocate_most * int((opacity >= 0.02).sum()))
-            if len(faded) > most:
-                stay = faded[torch.randperm(len(faded), device=faded.device)[most:]]
-                kept = splats["opacities"].data[stay].clone()
-                splats["opacities"].data[stay] = math.log(strategy.min_opacity * 1.05
-                                                          / (1.0 - strategy.min_opacity * 1.05))
+    rows = None
+    if step > strategy.refine_start_iter and step % strategy.refine_every == 0:
+        rows = drop_faded(splats, optimizers, strategy.min_opacity)
     strategy.step_post_backward(params=splats, optimizers=optimizers, state=state,
                                 step=step, info=info, lr=0.0)
-    strategy.cap_max = room
-    if stay is not None:
-        splats["opacities"].data[stay] = kept
+    return rows
 
 
 @torch.no_grad()
@@ -872,8 +864,8 @@ class Session:
         self.total_steps = cfg.max_steps  # grows with the photos
         self.box = None  # the box positions are sent in, for a run that takes more photos
         self.views = {"growing": False, "photos": 0, "added": 0, "held_out": 0,
-                      "seeded": 0, "moved": 0, "full": False, "at_cap": False, "cap": cfg.cap,
-                      "sensed": 0}
+                      "seeded": 0, "moved": 0, "dropped": 0, "full": False, "at_cap": False,
+                      "cap": cfg.cap, "sensed": 0}
         self.recorder: Recorder | None = None
         self.recording = ""  # name of the replay file, once the run has finished
         self.loader = loader
@@ -1216,16 +1208,17 @@ class Session:
         The strategy only ever puts new Gaussians next to ones that are there, so they
         are started here, where the photo shows nothing built or the wrong thing
         (growth.view_need), and the most the strategy may grow to is raised by the
-        photo's whole share. When the scene has as many as it may ever have, the new
-        ones take the places of the faintest anywhere (reuse_splats): a walk can go on
-        and its last place is built as its first was. A held-out photo is only kept,
-        to measure with.
+        photo's whole share. With a most the scene may ever have (`grow_most`) and
+        that many there, the new ones take the places of the faintest anywhere
+        (reuse_splats): a walk can go on and its last place is built as its first was.
+        A held-out photo is only kept, to measure with.
         """
         cfg = self.cfg
         with self.cond:
             arrived, self.incoming = self.incoming, []
         scale = transform_scale(scene.transform)
-        most = cfg.grow_most * cfg.cap  # Gaussians, however many photos come
+        # The most Gaussians, however many photos come: none, unless one is set.
+        most = cfg.grow_most * cfg.cap if cfg.grow_most > 0 else math.inf
         share = photo_share(cfg.cap, self.scan_photos, cfg.grow_times, cfg.grow_each)
         cap = strategy.cap_max
         have = set(scene.names)
@@ -1317,19 +1310,13 @@ class Session:
                 "sh0": ((colours - 0.5) / SH_C0)[:, None, :],
                 "shN": torch.zeros((count, splats["shN"].shape[1], 3)),
             }
-            # As many more as there is room for are added. With the scene at its most,
-            # the rest take the places of the faintest Gaussians anywhere, a few in a
-            # hundred of the scene at a time, so that a walk can go on as long as it
-            # likes and the newest place is never the one left empty.
-            # Those that have faded out are doing nothing where they are, and are used
-            # first, wherever they are.
+            # They are added. With a most set and the scene at it, the rest take the
+            # places of the faintest Gaussians anywhere, a few in a hundred of the
+            # scene at a time, so that a walk can go on as long as it likes and the
+            # newest place is never the one left empty.
             order = torch.randperm(count)
-            idle = int((torch.sigmoid(splats["opacities"]) < 0.01).sum())
-            moved = min(count, idle)
-            added = max(0, min(count - moved, most - len(splats["means"])))
-            if unused(splats) > cfg.spare:
-                added = 0  # more than the scene uses already
-            moved += min(count - moved - added, max(0, len(splats["means"]) * 3 // 100 - moved))
+            added = count if most == math.inf else int(max(0, min(count, most - len(splats["means"]))))
+            moved = min(count - added, len(splats["means"]) * 3 // 100)
             # They start at 30% of the rate a run starts with, whatever the rest is at.
             lead = math.log(schedule.hold) - step * self.slope
             if added:
@@ -1534,8 +1521,9 @@ class Session:
                     before = shown_loss[i]
                     shown_loss[i] = torch.where(before > 0, 0.7 * before + 0.3 * loss.detach(), loss.detach())
             if mcmc:
-                loss = loss + 0.01 * torch.sigmoid(splats["opacities"]).mean()
-                loss = loss + 0.01 * torch.exp(splats["scales"]).mean()
+                # What each Gaussian is charged for its opacity and for its size.
+                loss = loss + 0.01 * torch.sigmoid(splats["opacities"]).sum() / cfg.charge_over
+                loss = loss + 0.01 * torch.exp(splats["scales"]).sum() / (3 * cfg.charge_over)
             loss.backward()
             for optimizer in optimizers.values():
                 optimizer.step()
@@ -1549,20 +1537,26 @@ class Session:
                     moved_by = splats["means"].data - held
                     splats["means"].data.copy_(held + moved_by * (rates / most_rate).unsqueeze(-1))
                     held = splats["means"].detach().clone()
-                    # The strategy moves and adds Gaussians (adds none while most of
-                    # those there are go unused); the noise is added here, each
-                    # Gaussian's by its own rate at the next step.
-                    tidy(strategy, strategy_state, splats, optimizers, step, info, cfg)
+                    # Gaussians that have faded out are taken out and the strategy
+                    # adds some; the noise is added here, each Gaussian's by its own
+                    # rate at the next step.
+                    rows = tidy(strategy, strategy_state, splats, optimizers, step, info)
+                    if rows is not None:
+                        self.views["dropped"] += len(held) - len(rows)
+                        held, self.lead = held[rows], self.lead[rows]
                     means = splats["means"].detach()
                     if len(means) != len(held) or step % strategy.refine_every == 0:
                         self.lead = inherit_rates(self.lead, held, means)
                     shake(splats, means_lr * strategy.noise_lr * cfg.noise
                           * own_rates(self.lead, step + 1, self.slope, schedule.end), cfg.noise_most)
             elif mcmc:
-                # The noise it would add to positions is added here instead (shake), by
-                # the rate the next step will use. No Gaussians are added while most of
-                # those there are go unused.
-                tidy(strategy, strategy_state, splats, optimizers, step, info, cfg)
+                # Gaussians that have faded out are taken out and the strategy adds
+                # some. The noise it would add to positions is added here instead
+                # (shake), by the rate the next step will use.
+                before = len(splats["means"])
+                rows = tidy(strategy, strategy_state, splats, optimizers, step, info)
+                if rows is not None:
+                    self.views["dropped"] += before - len(rows)
                 with torch.no_grad():
                     shake(splats, means_lr * strategy.noise_lr * cfg.noise
                           * schedule.factor(step + 1), cfg.noise_most)

@@ -65,10 +65,80 @@ converts and relays, the GPU machine trains.
 
 ## 3. Training
 
-- gsplat 1.5 with the MCMC densification strategy, at most 300,000 Gaussians (what the
-  headset can render), spherical harmonics of degree 0, 7000 steps by default.
-- The loss is 0.8·L1 + 0.2·SSIM, plus regularisers on opacity and scale.
+- gsplat 1.5 with the MCMC densification strategy, up to 300,000 Gaussians for a scan
+  (what the headset can render) and up to 2,000 more for each photo of a walk beyond it,
+  spherical harmonics of degree 0, 7000 steps by default.
+- The loss is 0.8·L1 + 0.2·SSIM, plus what each Gaussian is charged for its opacity and
+  for its size.
 - 50 to 100 steps per second, depending on how many Gaussians there are.
+
+### How many Gaussians a scene has
+
+MCMC adds Gaussians a twentieth at a time, each new one beside one that is there, and
+charges every Gaussian for its opacity and its size, so that those the photos have no
+use for fade out. gsplat then moves each faded one beside a solid one, which halves the
+solid one. With more Gaussians than a scene could use, a walk through several rooms
+dissolved into haze twice that way (5 December 2026). From then on two rules kept a run
+from it: of the faded, no more than a twentieth of the Gaussians in use were moved at a
+time and the rest stayed where they were; and none were added while half of those there
+were nearly transparent.
+
+On 12 December a walk indoors of 11 minutes (1,032 photos), trained as it was made,
+stopped growing at step 4,250 with 224,416 Gaussians and room for 1,068,840, and was
+still at that number 30,000 steps later. The second rule had stopped it. And of what it
+had, less was in use the further the walk went: about 110,000 Gaussians with an opacity
+over 0.02 when it stopped growing, 70,000 some 19,000 steps and 600 photos later, the
+rest faded and left where they were. Replays of earlier walks show the same when looked
+at again: the longer the walk, the fewer in use at its end.
+
+Three things were changed (13 December 2026).
+
+- A Gaussian that has faded out (opacity 0.005 or less) is taken out of the scene, every
+  100 steps, for as long as the run goes. The last ones take the places of those taken
+  out, so all the rest keep their rows and a frame is still a small difference from the
+  one before it. A frame has always said how many Gaussians it holds, and the app and
+  the backend's page both take a frame with fewer than the last.
+- The rule that stopped adding is gone, and so is the most a scene could come to (four
+  times the number set). What is left is what the photos allow.
+- What a Gaussian is charged no longer goes by how many others there are. gsplat charges
+  the mean over the Gaussians there are, so each one pays the more the fewer they are;
+  with the faded ones gone there were fewer, and fewer of those lasted. Each is now
+  charged as in a scene of 600,000 (`charge_over`).
+
+What it came to, on kept scans replayed at four times their pace with a quarter of the
+training (held-out photos, each first lined up to the scene, and the Gaussians at the
+end):
+
+| | before | deleting, no stop, no most | and the same charge for each |
+|---|---|---|---|
+| A scan of 242 photos | 30.4 dB, 354,000 | 29.8 dB, 152,000 | 30.1 dB, 252,000 |
+| A scan of 304 photos | 29.6 dB, 370,000 | | 29.3 dB, 243,000 |
+| A flat of several rooms, 790 photos | 25.1 dB, 169,000 | | 25.4 dB, 404,000 |
+| The walk of 11 minutes, 1,032 photos | 27.2 dB, 164,000 | 27.9 dB, 185,000 | 28.7 dB, 366,000 |
+| A walk of 25 minutes, 1,501 photos | 28.1 dB, 185,000 | | 29.7 dB, 504,000 |
+| A walk outdoors, 1,380 photos | 21.2 dB, 510,000 | | 21.6 dB, 784,000 |
+
+Before, a half to three quarters of the Gaussians at the end were nearly transparent: on
+the walk of 11 minutes, 46,000 of the 164,000 were in use. After, about a sixth are.
+None of the six runs dissolved. The walks took 15 to 37% longer to train, the one
+outdoors the longest: little fades out there, so the scene went to 996,000 Gaussians
+before its end, for 0.3 dB. Nothing but the photos' allowance stops that.
+
+How large the charge is, on the walk of 11 minutes and on the scan of 242 photos: as in
+a scene of 300,000, 28.3 and 30.1 dB; of 600,000, 28.7 and 30.1; of a million, which is
+what gsplat's own default comes to, 28.5 and 30.1, with a quarter more Gaussians than at
+600,000. Charging only the Gaussians that a step's photo has in sight was tried as well:
+898,000 Gaussians on the walk for 28.2 dB, and 30.0 on the scan. Leaving the faded in
+the scene over the last stretch of a run, where no more are added, made no difference
+on one scan (30.1 dB) and was worse on the other (29.1 against 29.3).
+
+The two scans lose 0.3 dB in that table, where one such replay differs from the next by
+0.1. It is the pace of the replay. A Gaussian taken out is not put back at once, so a
+scene grows more slowly than it did, and a run of 8,000 steps ends while it is still
+growing. With the app's own training, 18,480 steps for the scan of 242 photos, the scan
+came to 30.9 dB before and 30.8 after.
+
+One run of each. None of it has been run with a headset on.
 
 ### Correcting the poses from the photos: tried, and taken out
 

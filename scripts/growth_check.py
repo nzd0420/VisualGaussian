@@ -46,8 +46,8 @@ import dashboard  # noqa: E402
 import dev_proxy  # noqa: E402
 import webxr_scan  # noqa: E402
 from growth import (MomentSplit, Schedule, ViewSampler, borne_out, pair_depths, photo_share,  # noqa: E402
-                    place_camera, seed_points, seeds_now, split_views, transform_scale, unsensed,
-                    view_need)
+                    place_camera, rows_left, seed_points, seeds_now, split_views, transform_scale,
+                    unsensed, view_need)
 from webxr_scan import Lens, PoseHistory, Scans  # noqa: E402
 
 checks = 0
@@ -415,6 +415,20 @@ def seeds():
     new_part = (count - 60_000) * cap / count
     check(abs(new_part - 100 * 3000) < 0.01 * 100 * 3000, "the new part ends as dense as it is owed")
     check(abs(60_000 * cap / count - 300_000) < 0.01 * 300_000, "and the scanned part as dense as before")
+
+    # Gaussians that have faded out are taken out of the scene.
+    alive = np.random.default_rng(5).uniform(size=1000) > 0.3
+    rows, count = rows_left(alive), int(alive.sum())
+    check(len(rows) == count and len(set(rows.tolist())) == count and alive[rows].all(),
+          "every Gaussian left is kept once, and none that was taken out")
+    stay = rows == np.arange(count)
+    check(stay.sum() == alive[:count].sum() and (rows[~stay] >= count).all(),
+          "one among the first rows keeps its row; the gaps are filled from further down")
+    check((np.diff(rows[~stay]) > 0).all(), "in order")
+    check(rows_left(np.ones(10, bool)) is None, "none taken out: nothing to do")
+    check(rows_left(np.zeros(10, bool)) is None, "all faded: the scene is left as it is")
+    check(rows_left(np.r_[np.ones(7, bool), np.zeros(3, bool)]).tolist() == list(range(7)),
+          "taken out at the end: the rest stay where they are")
 
 
 def png(picture: np.ndarray) -> bytes:

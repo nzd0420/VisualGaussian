@@ -39,9 +39,9 @@ has, and not more than 2,000: with 300,000 set and 240 photos to train on in the
 1,875 a photo. The Gaussians started for a photo move at 30% of the rate a run starts
 with and settle from there; those that were there keep the rate they had come down to,
 so what is built stays as still as in a run that takes no more photos, while the new
-part takes shape. After the last photo the run goes on for half a plain run's length. The scene may come to four
-times the number set; after that a new place takes the faintest Gaussians from the rest
-of the scene, so however far you walk, the last place is as dense as the first. So the
+part takes shape. After the last photo the run goes on for half a plain run's length. There is no most the
+scene may come to beyond what its photos allow, and a Gaussian that has faded out is
+taken out of it, so however far you walk, the scene holds what it uses. So the
 scene grows where you go, while the first room keeps training. Looking round the
 room already scanned takes almost nothing, and standing in one place takes nothing,
 however much you look round: a place is photographed by walking in it. It works after the run has finished too: it is taken up again. "Add photos

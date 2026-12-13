@@ -54,8 +54,9 @@ starts holds the scene on the room when the headset moves its own coordinates, a
 when it recognises a place or joins two of its maps.
 
 **Training.** `server/live_server.py` runs a compact [gsplat](https://github.com/nerfstudio-project/gsplat)
-training loop. The MCMC densification strategy keeps the number of Gaussians under a cap
-(300,000 by default), which is what a standalone headset can render.
+training loop. The MCMC densification strategy lets a scan have up to 300,000 Gaussians
+by default, which a standalone headset can render; a walk beyond the scan is allowed
+more, by the photos it adds.
 
 **Streaming.** Every 20 steps the server packs all Gaussians on the GPU into 16 bytes
 each. What goes over the wire is the difference from the previous frame, column by column
@@ -72,11 +73,18 @@ its two cameras measure between them. What is too far off for the two cameras to
 apart, past 20 m or so, is put 30 m away. A place is photographed by walking in it: about one photo every 0.15 m,
 and none for turning on the spot.
 
-**Not more Gaussians than the scene uses.** With more than it could use, a walk through
-several rooms dissolved into haze twice: the strategy kept halving solid Gaussians to
-make room for faded ones. So none are added while half of those there are nearly
-transparent, only a twentieth of those in use are moved at a time, and a new photo takes
-faded Gaussians before new ones.
+**As many Gaussians as the scene uses.** The strategy adds Gaussians a twentieth at a
+time, up to what the photos allow: the scan's 300,000 and up to 2,000 more for every
+photo of the walk, with no most beyond that. One that has faded out is taken out of the
+scene, so the number there is the number in use. gsplat would put a faded one beside a
+solid one and halve that one to make room, and with more Gaussians than a scene could
+use, a walk through several rooms dissolved into haze twice that way. And what a
+Gaussian is charged for its opacity and its size, which is what makes the unused ones
+fade, is the same however many there are; gsplat's is the more for each one the fewer
+they are. Until 13 December 2026 the faded ones stayed where they were and none were
+added while half of those there were nearly transparent. On a long walk that stopped
+the scene growing a few thousand steps in, and of what it had, less and less stayed in
+use as the walk went on.
 
 **Poses and brightness are learnt with the scene.** The headset's tracking drifts over a
 walk, and its cameras expose each photo as they like. Each moment of a scan has a small
@@ -167,10 +175,31 @@ cameras together, and the figures are over all of them when a run ends.
 
 The first two walks are replays: the photos of a walk made in the headset, given to the
 trainer again at the pace they were taken (`POST /scan/again`), with the settings as they
-are now. The third is what the headset and the laptop did on the evening itself. The last
-three rows are replays too. The two of the scan are at four times its pace with a quarter
-of the training, so their figures compare with each other and not with the rows above;
-the walk is at its own pace with the app's training.
+were on 12 December 2026. The third is what the headset and the laptop did on the evening
+itself. The last three rows are replays too. The two of the scan are at four times its
+pace with a quarter of the training, so their figures compare with each other and not
+with the rows above; the walk is at its own pace with the app's training.
+
+All of that was measured before 13 December 2026, when the rules for how many Gaussians
+a scene has were changed (*As many Gaussians as the scene uses*, above). Six kept scans
+replayed before and after, at four times their pace with a quarter of the training; the
+held-out photos are each first lined up with the scene, and the Gaussians are those at
+the end:
+
+| | before | after |
+|---|---|---|
+| A scan of 242 photos | 30.4 dB, 354,000 Gaussians | 30.1 dB, 252,000 |
+| A scan of 304 photos | 29.6 dB, 370,000 | 29.3 dB, 243,000 |
+| A flat of several rooms, 790 photos | 25.1 dB, 169,000 | 25.4 dB, 404,000 |
+| A walk indoors of 11 minutes, 1,032 photos | 27.2 dB, 164,000 | 28.7 dB, 366,000 |
+| The walk of 25 minutes, 1,501 photos | 28.1 dB, 185,000 | 29.7 dB, 504,000 |
+| A walk outdoors, 1,380 photos | 21.2 dB, 510,000 | 21.6 dB, 784,000 |
+
+Before, a half to three quarters of those Gaussians were nearly transparent; after,
+about a sixth. The walks took 15 to 37% longer to train. The 0.3 dB the two scans lose
+is the replay's short training: with the app's own, the scan of 242 photos came to
+30.9 dB before and 30.8 after. One run of each; [docs/pipeline.md](docs/pipeline.md) has
+the rest.
 
 ## Run it
 
@@ -334,6 +363,14 @@ demo/                   how the demo footage was made: offline renders, shots, t
   (`scripts/synthetic_scan.py`), which sends photos, depth and the head's path as the
   app does, but not the app's log, and does not press buttons. What the headset is doing
   is read off its requests, so a headset that is on and sends nothing shows as idle.
+- **The rules for how many Gaussians a scene has are a day old** (13 December 2026) and
+  have been run on replays of six kept scans, not with a headset on. A long walk now
+  ends with several times the Gaussians in use that it had, and how the headset draws
+  that many has not been seen: on the walk of 25 minutes it held 470,000 at 72 frames a
+  second for the most part, but most of those had faded (seven in eight, in the replay
+  of that walk). Outdoors little fades,
+  and nothing but the photos' allowance stops a scene growing: the replay of the walk
+  outdoors went to 996,000 Gaussians and took a third longer, for 0.3 dB.
 - **A slower computer builds a thinner scene.** How many Gaussians a new photo starts
   with goes by how far the scene has grown when it arrives, and that by how fast the
   training runs. On one walk, with the processor busy with something else, the run ended

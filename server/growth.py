@@ -440,3 +440,22 @@ def seeds_now(share: float, count: int, cap: int) -> int:
     new part started at full strength while the rest is still a fraction of its size
     would end up that much denser. It starts as far along as the rest is."""
     return int(round(share * min(1.0, count / max(cap, 1))))
+
+
+def rows_left(alive: np.ndarray) -> np.ndarray | None:
+    """With some Gaussians taken out of the scene (those not `alive`), the row each of
+    the ones left had before, row for row: None when none is taken out, or when none
+    would be left.
+
+    Those left fill the first rows. One that is among the first rows already stays in
+    its own, and the gaps there are filled, in order, with the ones left further
+    down. Frames go to viewers as differences, row for row, so a viewer has only to
+    be told the rows that changed hands and that the scene is shorter.
+    """
+    alive = np.asarray(alive, bool)
+    count = int(alive.sum())
+    if count == len(alive) or count == 0:
+        return None
+    rows = np.arange(count)
+    rows[~alive[:count]] = np.flatnonzero(alive[count:]) + count
+    return rows
