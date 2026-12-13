@@ -274,6 +274,7 @@ app/                    the headset app, a Unity project
                         Controls.cs: the buttons and the fade; Backdrop.shader: the black
                         Hud.cs: the status panel; Menu.cs: the menu, the settings and the
                         questions; Settings.cs; Panel.cs, Panel.shader: text on a background
+  Assets/Darkroom/Icon/ the app's icon, as Android wants it; launcher/make_icon.py draws it
   Assets/Plugins/       zxing.dll: ZXing.Net, which reads the QR code
   Assets/Editor/        ProjectSetup.cs: set up for a Quest and build, from the command line
                         PairingCheck.cs: the check of the QR reading, without a headset
@@ -281,7 +282,7 @@ app/                    the headset app, a Unity project
                         PanelPreview.cs: a picture of the panels, without a headset
 launcher/
   darkroom_backend.py   the backend as one Windows program: environment, servers, Tailscale, pairing code
-  darkroom.ico          its icon; make_icon.py draws it
+  darkroom.ico          its icon; make_icon.py draws it, and the app's with it
 server/
   live_server.py        training loop, frame packing, stream, recorder, HTTP API
   growth.py             a scene that grows while it trains: the parts that need no GPU

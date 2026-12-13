@@ -30,6 +30,8 @@ namespace Darkroom.EditorTools
     {
         const string ScenePath = "Assets/Darkroom/Darkroom.unity";
         const string ApkPath = "Build/darkroom.apk";
+        // The app's icon in the headset's library: launcher/make_icon.py draws the pictures.
+        const string IconFolder = "Assets/Darkroom/Icon/";
 
         public static void Configure()
         {
@@ -108,9 +110,52 @@ namespace Darkroom.EditorTools
             openXr.renderMode = OpenXRSettings.RenderMode.SinglePassInstanced;
             EditorUtility.SetDirty(openXr);
 
+            SetIcons();
             BuildScene();
             AssetDatabase.SaveAssets();
             Debug.Log("[setup] done");
+        }
+
+        /// <summary>
+        /// The app's icon: whole, for where one picture is wanted, and as the layers that
+        /// Android cuts to a shape of its own: what is behind, what is in front, and the
+        /// same in one colour for a launcher that tints. Without this the app has Unity's.
+        /// </summary>
+        static void SetIcons()
+        {
+            Texture2D whole = Picture("icon.png"), back = Picture("icon-back.png"), front = Picture("icon-front.png"),
+                mono = Picture("icon-mono.png");
+            if (whole == null || back == null || front == null || mono == null)
+            {
+                Debug.LogWarning("[setup] the icon's pictures are not all there: " + IconFolder);
+                return;
+            }
+            // One picture for wherever one is wanted; for Android, which this version of
+            // Unity gives only the layered kind, the three layers.
+            PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { whole }, IconKind.Any);
+            var layered = PlayerSettings.GetPlatformIcons(NamedBuildTarget.Android,
+                UnityEditor.Android.AndroidPlatformIconKind.Adaptive);
+            foreach (var icon in layered) icon.SetTextures(back, front, mono);
+            PlayerSettings.SetPlatformIcons(NamedBuildTarget.Android,
+                UnityEditor.Android.AndroidPlatformIconKind.Adaptive, layered);
+            Debug.Log($"[setup] the app's icon is set: {layered.Length} sizes, three layers each");
+        }
+
+        static Texture2D Picture(string name)
+        {
+            string path = IconFolder + name;
+            if (AssetImporter.GetAtPath(path) is TextureImporter importer
+                && (importer.textureCompression != TextureImporterCompression.Uncompressed || importer.mipmapEnabled
+                    || importer.npotScale != TextureImporterNPOTScale.None || !importer.alphaIsTransparency))
+            {
+                // As it was drawn: not squeezed, not made a power of two, no smaller copies.
+                importer.textureCompression = TextureImporterCompression.Uncompressed;
+                importer.mipmapEnabled = false;
+                importer.npotScale = TextureImporterNPOTScale.None;
+                importer.alphaIsTransparency = true;
+                importer.SaveAndReimport();
+            }
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
         }
 
         /// <summary>The one scene: a head that follows the headset, the viewer, a readout.</summary>
@@ -258,6 +303,10 @@ namespace Darkroom.EditorTools
 
         public static void BuildAndroid()
         {
+            // Set here as well as in Configure, so that a project set up before there was
+            // an icon is built with it.
+            SetIcons();
+            AssetDatabase.SaveAssets();
             var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {
                 scenes = new[] { ScenePath },

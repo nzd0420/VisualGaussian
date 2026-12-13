@@ -164,6 +164,7 @@ app/                    头显 app,一个 Unity 工程
                         Controls.cs:按键和渐变;Backdrop.shader:黑场
                         Hud.cs:状态面板;Menu.cs:菜单、设置和询问;Settings.cs
                         Panel.cs、Panel.shader:带背景的文字面板
+  Assets/Darkroom/Icon/ app 的图标(Android 要的几层);launcher/make_icon.py 画出来的
   Assets/Plugins/       zxing.dll:读二维码的 ZXing.Net
   Assets/Editor/        ProjectSetup.cs:从命令行配置成 Quest 构建并打包
                         PairingCheck.cs:不用头显检查二维码识别
@@ -171,7 +172,7 @@ app/                    头显 app,一个 Unity 工程
                         PanelPreview.cs:不用头显生成面板的预览图
 launcher/
   darkroom_backend.py   把后端做成一个 Windows 程序:环境、服务、Tailscale、配对二维码
-  darkroom.ico          它的图标;make_icon.py 画出来的
+  darkroom.ico          它的图标;make_icon.py 画出来的,app 的图标也是它画
 server/
   live_server.py        训练循环、帧打包、推流、录制、HTTP API
   growth.py             边训练边长大的场景:不需要 GPU 的部分
