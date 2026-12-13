@@ -138,6 +138,14 @@ scene grows more slowly than it did, and a run of 8,000 steps ends while it is s
 growing. With the app's own training, 18,480 steps for the scan of 242 photos, the scan
 came to 30.9 dB before and 30.8 after.
 
+The walk of 25 minutes was replayed at its own pace too, with the app's own training
+(84,240 steps). Before: 28.6 dB with each held-out photo lined up, 24.8 dB from the
+poses given, 458,613 Gaussians of which some 58,000 were in use, 51 minutes. After:
+31.2 dB and 25.3 dB, 772,877 Gaussians at the end and 1,175,943 on the way, 93
+minutes, at 15 steps a second where it had been 28. So with the training a headset
+really gets, a long walk gains more than the table shows, 2.6 dB, and takes most of
+twice as long.
+
 One run of each. None of it has been run with a headset on.
 
 ### Correcting the poses from the photos: tried, and taken out

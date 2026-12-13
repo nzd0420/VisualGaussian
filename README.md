@@ -198,8 +198,14 @@ the end:
 Before, a half to three quarters of those Gaussians were nearly transparent; after,
 about a sixth. The walks took 15 to 37% longer to train. The 0.3 dB the two scans lose
 is the replay's short training: with the app's own, the scan of 242 photos came to
-30.9 dB before and 30.8 after. One run of each; [docs/pipeline.md](docs/pipeline.md) has
-the rest.
+30.9 dB before and 30.8 after.
+
+A long walk gains more at the app's own training than at a quarter of it, and costs
+more. The walk of 25 minutes, replayed at its own pace as in the table above, came to
+31.2 dB with each held-out photo first lined up, where it came to 28.6, and to 25.3 dB
+from the poses given, where it came to 24.8. It ended with 772,877 Gaussians, having
+been at 1,175,943 on the way, and its 84,240 steps took 93 minutes where they took 51.
+One run of each; [docs/pipeline.md](docs/pipeline.md) has the rest.
 
 ## Run it
 
@@ -365,10 +371,11 @@ demo/                   how the demo footage was made: offline renders, shots, t
   is read off its requests, so a headset that is on and sends nothing shows as idle.
 - **The rules for how many Gaussians a scene has are a day old** (13 December 2026) and
   have been run on replays of six kept scans, not with a headset on. A long walk now
-  ends with several times the Gaussians in use that it had, and how the headset draws
-  that many has not been seen: on the walk of 25 minutes it held 470,000 at 72 frames a
-  second for the most part, but most of those had faded (seven in eight, in the replay
-  of that walk). Outdoors little fades,
+  ends with several times the Gaussians in use that it had, and takes longer to train:
+  the walk of 25 minutes, at the app's own training, 93 minutes for what took 51, with
+  over a million Gaussians on the way. How the headset draws that many has not been
+  seen: on that walk it held 470,000 at 72 frames a second for the most part, but most
+  of those had faded (seven in eight, in the replay of that walk). Outdoors little fades,
   and nothing but the photos' allowance stops a scene growing: the replay of the walk
   outdoors went to 996,000 Gaussians and took a third longer, for 0.3 dB.
 - **A slower computer builds a thinner scene.** How many Gaussians a new photo starts
