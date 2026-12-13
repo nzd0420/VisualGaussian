@@ -215,19 +215,20 @@ so most of the degree is the headset's drift over the walk, not the moment a pos
 it. The picture's timestamp was never used: it comes in nanoseconds, and the app compared
 it as seconds, found no clock it fitted, and fell back on the 50. Read as it comes, it
 makes a picture 32 ms old on average when the app has it, anywhere from 23 to 57. Set
-against the cameras that COLMAP works out from the pictures themselves (below), the
+against cameras that COLMAP worked out from the pictures themselves, the
 photos of a scan of 244 were taken 16.0 ms before their timestamps, known to 0.4 ms; and
 pairs of the same photos set against each other by feature matches alone, as
 `pose_check.py` does, say 16 as well (12 to 22).
 So the 50 was right on the average and 5 ms out for a photo. With each photo's moment
 taken as 16 ms before its timestamp, what the head's turning leaves between the path and
 the pictures falls from 0.21° to 0.16°, and the app now does that, with the 50 for a
-timestamp it cannot read. The 16 is one headset's on one evening. What moment of an
-exposure a timestamp marks is written nowhere, so the server measures the offset again on
-every scan and corrects for it (below), and each photo goes with how old its timestamp
-made it and how long it was exposed, where the headset says (`age`, `exp`; "picture
-stamps" and "camera frames" in the app's log). Whether this headset says how long is not
-known yet: the app with this in it has been built and not run on one.
+timestamp it cannot read. On the first scan made with the app that does so (304 photos)
+the same measure put the photos' moments 0.7 ms out, known to 0.4. The 16 is one
+headset's on one evening: what moment of an exposure a timestamp marks is written
+nowhere, and nothing measures the offset again on a scan. A scan given a clock 30 ms out
+on purpose trained to within 0.1 dB of itself, what the trainer learns of each moment's
+pose taking that up. Each photo goes with how old its timestamp made it (`age`; "picture
+stamps" in the app's log). How long it was exposed, this headset does not say.
 
 What is left of that, and what a headset drifts by over a walk, the trainer takes up
 itself. For a headset's scan each moment has a small turn and a small move of its
@@ -258,14 +259,13 @@ being shared by the two cameras; this one is the right camera's alone. On a scan
 photos the run learnt 0.10° about the vertical, and COLMAP's adjustment of the same
 photos, which knows nothing of the run, gave 0.07°.
 
-**The poses corrected from the pictures.** All of the above takes the headset's poses and
-bends them a little. The pictures can say where they were taken outright, which is what
-COLMAP is for, and with the headset's poses to start from it does not take long:
-[pipeline.md](pipeline.md) has the steps, `scripts/refine.py` the code. It runs beside
-the training on the processor, from the first photo of a scan, and the run is given the
-corrected cameras when they are ready and again as a walk grows. A fitted figure can now
-be taken apart: `final.fitted` also gives the held-out photos lined up only, and matched
-in brightness only.
+**The poses corrected from the pictures: tried, and taken out.** All of the above takes
+the headset's poses and bends them a little. The pictures can say where they were taken
+outright, which is what COLMAP is for, and for a day it ran beside the training and gave
+the run its cameras. On this headset the scene came out as sharp without it, and it was
+taken out: [pipeline.md](pipeline.md) has the figures. A fitted figure can be taken
+apart: `final.fitted` also gives the held-out photos lined up only, and matched in
+brightness only.
 
 **How PSNR is measured changed with this.** Every eighth moment of a scan is held out,
 and the two photos the two cameras take at one moment are now held out together. Before,

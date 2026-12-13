@@ -17,11 +17,7 @@ carries it. On a computer with an NVIDIA card and a current driver, double-click
    environment with PyTorch 2.4.1 for CUDA 12.4, gsplat 1.5.3 and the other packages of
    the README: 3 GB to download, 6 GB on disk. It fetches [uv](https://github.com/astral-sh/uv)
    from its GitHub releases to install them, PyTorch from download.pytorch.org, and
-   gsplat's wheel and examples folder and pycolmap from GitHub. It also fetches
-   [COLMAP](https://github.com/colmap/colmap) 4.2.1 (the Windows build without CUDA, 120 MB
-   to download, 460 MB on disk, checked against its SHA-256), which corrects a scan's
-   camera poses from its photos while the scan trains; if that download fails the servers
-   run without it, on the headset's own poses, and the next start tries again. Nothing is
+   gsplat's wheel and examples folder and pycolmap from GitHub. Nothing is
    compiled, and nothing else on the computer is changed: deleting that folder removes it
    all.
 2. **The servers.** It starts `scripts/always_on.py run --no-update` from its own copy of
@@ -41,11 +37,10 @@ alone, and the window says so: stop that one first (`python scripts/always_on.py
 if it was installed to start at login).
 
 The workflow builds the exe and tries its first-run setup on GitHub's Windows machine,
-which has no NVIDIA card: the environment is made, gsplat's compiled part loads in it, and
-COLMAP is fetched and runs. The 2.1 exe has been run on one computer with an NVIDIA card
+which has no NVIDIA card: the environment is made and gsplat's compiled part loads in
+it. The 2.1 exe has been run on one computer with an NVIDIA card
 (an RTX 4060 laptop, 12 December 2026), where a headset paired with it by the QR code and
-a walk of 25 minutes trained. The COLMAP download was added after 2.1 and has been tried
-on that computer by calling the launcher's function, not from a built exe.
+a walk of 25 minutes trained.
 
 ## On one computer, always on, from any network
 

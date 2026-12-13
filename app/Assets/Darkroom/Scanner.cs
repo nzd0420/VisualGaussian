@@ -63,14 +63,16 @@ namespace Darkroom
         // (in nanoseconds on this headset: the app used to compare it as seconds, found no
         // clock it fitted, and took every picture to be 50 ms old) says a picture is some
         // 32 ms old when the app has it, from 23 to 57. Set against the cameras that
-        // COLMAP works out from the pictures themselves (scripts/refine.py: moment_offset,
-        // a scan of 244 photos, 12 December 2026), the photos were taken 16.0 ms before
+        // COLMAP worked out from the pictures themselves (a scan of 244 photos, 12
+        // December 2026), the photos were taken 16.0 ms before
         // their timestamps, known to 0.4; and with their moments taken so, what was left
         // between the head's path and the pictures was 0.16 degrees, against 0.21 with
         // every picture taken to be 50 ms old, which was right on the average and 5 ms out
         // for a photo. What moment of the exposure a timestamp marks is not written
-        // anywhere, and another headset's need not be this one's: the server measures it
-        // again on every scan, and corrects for what it finds (webxr_scan.py: Refining).
+        // anywhere, and another headset's need not be this one's: the figure is of the
+        // one headset. Nothing measures it again on a scan. The same scan with its photos
+        // stamped 30 ms out trained to within 0.1 dB of itself stamped right: what the
+        // training learns of each moment's pose took that up.
         const float StampLeadMs = 16f;
         // Without a timestamp that can be read: a picture is from this long before the app has it.
         const float PictureAgeMs = 50f;

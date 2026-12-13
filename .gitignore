@@ -12,7 +12,6 @@ scripts/local.env
 
 # Data made while running: scans, recorded runs, logs
 captures/
-refine/
 recordings/
 logs/
 scenes/

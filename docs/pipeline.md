@@ -54,8 +54,8 @@ converts and relays, the GPU machine trains.
     headset with `adb shell dumpsys media.camera`.
   - Coordinates go from WebXR (y up, z towards the viewer) to COLMAP (y down, z forward).
   - The result is written directly as a COLMAP workspace. No feature matching and no
-    structure-from-motion run stand before the training (for the app's scans COLMAP
-    comes in beside it: see "The poses corrected meanwhile"). The starting points, 40,000 of them, are where the
+    structure-from-motion run stand before the training, or beside it (see "Correcting
+    the poses from the photos"). The starting points, 40,000 of them, are where the
     headset's depth sensor measured the room, on a scan that brings depth (the app does,
     from 2.0), and for the rest scattered at random along the cameras' view rays.
 - **The only way to the GPU machine.** The GPU machine needs no public port, only SSH from
@@ -70,81 +70,50 @@ converts and relays, the GPU machine trains.
 - The loss is 0.8·L1 + 0.2·SSIM, plus regularisers on opacity and scale.
 - 50 to 100 steps per second, depending on how many Gaussians there are.
 
-### The poses corrected meanwhile
+### Correcting the poses from the photos: tried, and taken out
 
-What follows was added for the app's scans, where the two servers are on one computer.
-The workspace of the stage before is still written without any structure-from-motion run
-and training still starts on it at once. But the headset's poses are a third of a degree
-and half a centimetre out or so, and the pictures know better, so
-[COLMAP](https://github.com/colmap/colmap) corrects them beside the training
-(`scripts/refine.py`), with the headset's poses to start from:
+The headset's poses are a fifth to a third of a degree and half a centimetre out or so
+against the pictures, and the pictures know better. So for a day (12 December 2026) [COLMAP](https://github.com/colmap/colmap)
+ran beside the training for the app's scans, with the headset's poses to start from:
+features and matches as the photos came in, between photos the headset's poses said were
+near each other; once the scan was training, points triangulated from those poses and a
+bundle adjustment, the two cameras of a moment as one rig; and the cameras that came of
+it given to the run in progress, again each time a walk had grown by a fifth. The run
+took the first result whole, and after that kept the cameras it had settled itself and
+placed the rest among them as COLMAP had them sitting against their neighbours.
 
-- **As the photos come in:** features in each, and matches between it and the photos the
-  headset's poses say are near it (the 16 nearest that look the same way within 60°, and
-  the five before and after). Nothing is searched for, which is most of what makes a
-  reconstruction from nothing slow.
-- **Once the scan is training:** points are triangulated from the poses as given, and a
-  bundle adjustment moves the cameras, the two of a moment as one rig whose right camera
-  sits beside the left in a way that is one more unknown for the whole scan. The
-  intrinsics stay the headset's.
-- **Back on the headset's coordinates:** an adjustment is free to put its answer anywhere
-  and at any size, so the result is laid on the camera positions the headset gave with a
-  similarity (the cameras that fit worst left out). A photo that the pictures turn more
-  than 3° from where the headset had it, or put 6 cm further off than they put the photos
-  taken just before and after it (or four times what is usual in the scan, where that is
-  more), or that is seen with fewer than 30 points, is left out of it; a result that places fewer than six photos in ten is not used at all. A walk is
-  worked out again each time it has grown by a fifth, and once more when it stops.
-- **Into the run in progress:** `POST /api/poses`, with all the cameras. The first time,
-  with the scene only begun, the trainer takes them as they are. After that it takes from
-  them how one camera sits against those taken about it, and not where the whole of them
-  is. A camera it has had from the pictures before, or has trained on ten times since it
-  was given, stays where the trainer has it: with what the trainer learns for each
-  moment, that is where its own scene shows the photo best, and no pose from outside is
-  better. Each of the rest (the photos added since, and those held out, which nothing
-  trains on) is put among the twelve settled cameras taken nearest it in time, as the
-  pictures have it sitting against them. A settled camera is given up only when the
-  pictures have it 0.3° or 1 cm from where the trainer does: that is a pose the headset
-  gave so far out that learning has not put it right, which ours seldom gives and
-  another's may.
-- **Why not simply COLMAP's cameras.** That was tried first, four ways. On a walk of 25
-  minutes COLMAP's shape of the whole, laid on the headset's as well as one shape lies on
-  another, is 2 to 3 cm from it at the median and 4 to 5 for the worst tenth, and other
-  each time the walk is worked out. A scene that
-  was made to follow it came out no sharper (below), so the scene is left where the
-  headset has it: that is where it is drawn, and where the photos still to come are
-  placed.
-- **Beside the training, not in its way.** COLMAP takes every processor it is given, and
-  a run whose own work between steps waits on the processor trains more slowly and ends
-  with fewer Gaussians: with COLMAP working beside it and giving it nothing, a walk of
-  1501 photos came out 0.35 dB worse, each held-out photo first lined up, than with
-  COLMAP not running. So COLMAP runs at a lower priority and on half the processors.
-- **And the photos' clock:** a photo given a moment that is a little out has a pose that
-  is out by that little times how fast the head was turning, about the axis it turned on.
-  Fitted over the scan, the difference between the corrected cameras and the head's path
-  says how many milliseconds the photos' moments are out, and how surely. From 8 ms,
-  known to 2, the photos that follow get their poses at the corrected moment.
-
-What it comes to, on scans replayed at the pace they were made (held-out photos from
-where they are said to be taken, then with each first lined up to the scene):
+What it came to, on scans replayed (held-out photos from where they are said to be
+taken, then with each first lined up to the scene, which is how sharp the scene is):
 
 | | without | with |
 |---|---|---|
 | A scan of 242 photos | 23.7 dB, 30.4 dB | 26.4 dB, 30.4 dB |
-| The same, the headset's poses made a degree and 2 cm worse at random | 21.3 dB, 27.3 dB | 23.9 dB, 29.5 dB |
+| A scan of 304 photos | 25.7 dB, 29.5 dB | 27.6 dB, 29.6 dB |
+| A flat of several rooms, 790 photos | 23.0 dB, 25.1 dB | 24.0 dB, 25.2 dB |
 | A walk of 25 minutes, 1501 photos | 24.8 dB, 28.1 dB | 25.4 dB, 27.9 dB |
 | The same walk at its own pace, with the app's own training | 24.8 dB, 28.6 dB | 25.8 dB, 28.5 dB |
+| The scan of 242 photos, its photos' clock put 30 ms out | 24.4 dB, 30.3 dB | 25.7 dB, 30.4 dB |
+| The scan of 242 photos, its poses made a degree and 2 cm worse at random | 21.3 dB, 27.3 dB | 23.9 dB, 29.5 dB |
 
-On our headset, then, it puts the cameras right (each was 5 mm and 0.3° from where the
-headset had it among its neighbours, at the median) and leaves the scene as sharp as the
-trainer's own learning had already made it. Where the headset's poses are worse than
-that learning can make up for, the scene itself is the better for it. The scan of 242
-photos took COLMAP 63 s of processor time in all, in two workings out. On the walk at its
-own pace (the other rows are at four times the pace, with a quarter of the training)
-COLMAP gave the run its cameras twelve times, was a third of the photos behind at the
-most, and had the whole walk worked out ten minutes after it ended: 35 minutes of
-processor time, 23 of them the adjustment. The training took 53 minutes where it takes
-51 without. Without COLMAP on the computer, none of this happens and a scan trains as
-before.
+All but the fifth row are at four times the pace the scan was made at, with a quarter of
+the training, and one such run differs from the next by about 0.1 dB. A walk outdoors of
+1380 photos was replayed too, and at that pace COLMAP did not get beyond the photos of
+the scan itself, so it says nothing either way.
+
+So on our headset it put the cameras nearer where the photos were taken (the first
+figure, which is of held-out photos from the poses given) and left the scene as sharp as
+it was (the second): what the trainer learns for each moment's pose had taken up as much
+already, and a clock 30 ms out as well. It made the scene itself better only where the
+poses had been spoilt on purpose, each moment by a degree and 2 cm at random, which is
+several times what the headset's are out. No scan from a headset showed that. Against it stood
+what it cost: a program of 120 MB to fetch, half the processors while a scan trains (on
+all of them the training ran slower and ended with a quarter fewer Gaussians), 35
+minutes of processor time on the walk, and a second opinion on every camera for the
+trainer to weigh. It was taken out. What stayed is what it was used to measure: how the
+right camera sits beside the left, which the trainer learns on every scan and COLMAP's
+adjustment agreed with to 0.03° or better on three scans, and the 16 ms between a photo's
+timestamp and its moment ([headset-app.md](headset-app.md)). The code is in the
+repository's history up to commit `29af162` (`scripts/refine.py`).
 
 ## 4. Streaming back and showing it live
 

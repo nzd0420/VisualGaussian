@@ -33,7 +33,6 @@ Quest 3: the app in app/ (Unity)              a computer with an NVIDIA GPU
   photos from both passthrough cameras,  ──►  scripts/dev_proxy.py: poses -> training scene, at once
   and where the head was for each             server/live_server.py: trains with gsplat (MCMC)
   draws the Gaussians where the room is  ◄──  every 20 steps: all Gaussians, as a difference
-                                              scripts/refine.py: COLMAP corrects the poses meanwhile
 ```
 
 **Scanning.** The app takes a photo with each passthrough camera about every 450 ms, none
@@ -86,21 +85,15 @@ from the same loss as the Gaussians. So is how the right camera sits beside the 
 which on our headset was up to a tenth of a degree from what the headset reports, and
 less the longer it had been worn.
 
-**Poses corrected from the photos, meanwhile.** The photos know where they were taken
-better than the headset does. While they come in, [COLMAP](https://github.com/colmap/colmap)
-finds features in them and matches each with the photos the headset's poses say are near
-it; once the scan is training it triangulates points from those poses and adjusts them,
-the two cameras as one rig (`scripts/refine.py`). The run in progress takes the result
-whole the first time, when its scene has only begun. After that it keeps the cameras it
-has settled itself, and takes from COLMAP how each of the others (a photo added since, a
-photo held out to measure with) sits against those taken about it: COLMAP's own shape of
-a long walk is centimetres from the headset's and other each time it is worked out, and
-a scene in training does not follow that. A walk is worked out again each time it has
-grown by a fifth. Nothing waits for any of this, and a computer without COLMAP trains on
-the headset's poses as before. The same adjustment says how far the photos' timestamps
-are from the moments they were taken, which another headset need not share with ours;
-when that is 8 ms or more, the photos that follow get their poses at the corrected
-moment.
+**Poses corrected from the photos: tried, and taken out.** For a day
+[COLMAP](https://github.com/colmap/colmap) ran beside the training and gave the run in
+progress cameras worked out from the photos themselves. On our headset that put the
+cameras nearer where the photos were taken and left the scene as sharp as the
+learning above already makes it (30.4 dB against 30.4 on a scan of 242 photos, 28.5
+against 28.6 on a walk of 25 minutes, each held-out photo first lined up with the scene).
+It helped only a scan whose poses had been spoilt on purpose, by a degree and 2 cm at
+random, which no scan from a headset has shown. So it is not part of what runs;
+[docs/pipeline.md](docs/pipeline.md) has what was measured.
 
 More on each of these:
 
@@ -140,9 +133,7 @@ cameras together, and the figures are over all of them when a run ends.
 | A hallway, scanned and then walked: 567 photos, 391 of them added on the walk | 35,460 steps, 125,410 Gaussians, 26.9 dB over 72 held-out views |
 | A flat of several rooms, scanned and then walked: 790 photos, 662 of them added | 49,680 steps, 295,630 Gaussians, 23.2 dB; 25.6 dB with each held-out photo first lined up with the scene |
 | A walk of 25 minutes indoors, trained as it was made, with the depth sensor (app 2.1, 12 December 2026): 1,501 photos, 1,319 of them added | 76,240 steps in 48 minutes, 470,442 Gaussians, 25.1 dB over 188 held-out views; 28.6 dB with each first lined up; drawn at 72 frames a second for the most part, 49 at the lowest |
-| A scan of 242 photos replayed, its poses corrected from the photos meanwhile | 26.4 dB over 32 held-out views, against 23.7 dB without; 30.4 dB either way with each first lined up |
-| The same scan with the headset's poses made worse, by a degree and 2 cm at random | 23.9 dB against 21.3 dB without; with each first lined up, 29.5 dB against 27.3 dB |
-| The walk of 25 minutes replayed at its own pace, its poses corrected meanwhile | 25.8 dB over 188 held-out views, against 24.8 dB without; 28.5 and 28.6 dB with each first lined up; 53 minutes of training against 51 |
+| The walk of 25 minutes replayed at its own pace | 84,240 steps in 51 minutes, 458,613 Gaussians, 24.8 dB over 188 held-out views; 28.6 dB with each first lined up |
 | Training on an RTX 4060 Laptop GPU (8 GB) | 23 to 25 steps a second on those two walks; 42 on a synthetic scan of 40 photos |
 | A frame on the wire | 30 to 43% of its raw size |
 
@@ -163,7 +154,7 @@ computer shows, and paired with another the same way, from its menu.
 (`launcher/`; a GitHub workflow builds it, and a version's release carries it beside
 `darkroom.apk`). Double-click it on a computer with an NVIDIA card. The first time it
 downloads a Python environment of its own with PyTorch and gsplat (3 GB to download, 6 GB
-on disk, in `%LOCALAPPDATA%\Darkroom`), and COLMAP (120 MB). Then it starts both servers and keeps them
+on disk, in `%LOCALAPPDATA%\Darkroom`). Then it starts both servers and keeps them
 running, walks you through setting up [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
 with an account of your own, checks that the address is reached from outside, and shows
 the pairing code under "Pair a headset". Install `darkroom.apk` on the headset, open it,
@@ -182,10 +173,6 @@ git clone --depth 1 --branch v1.5.3 https://github.com/nerfstudio-project/gsplat
 ```
 
 `fused-ssim` is optional: without it the server uses the same SSIM written in PyTorch.
-So is [COLMAP](https://github.com/colmap/colmap/releases) (4.2.1 is the one tried; the
-build without CUDA will do): with `colmap` on the `PATH`, or `DARKROOM_COLMAP` set to the
-program, a scan's poses are corrected from its photos while it trains, and without it a
-scan trains on the headset's poses.
 Then start both servers, and give them an address the headset reaches on any network with
 [Tailscale Funnel](https://tailscale.com/kb/1223/funnel):
 
@@ -270,7 +257,6 @@ server/
 scripts/
   dev_proxy.py          receives scans, forwards /api, checks the access token, serves the web viewer
   webxr_scan.py         photos and head poses -> COLMAP workspace -> start training
-  refine.py             COLMAP corrects a scan's poses from its photos while it trains
   quest_cameras.json    lens calibration of our Quest 3, for photos sent without their own
   run_local.py          run both servers on one computer
   always_on.py          keep run_local.py --public running on Windows, and up to date
@@ -297,19 +283,18 @@ demo/                   how the demo footage was made: offline renders, shots, t
 
 - **Quality.** A walk through several rooms reaches 23 to 27 dB on held-out photos:
   recognisable, soft in the details. Learning the poses and the brightness is worth about
-  0.6 dB of that. Correcting the poses from the photos puts the cameras right on our
-  headset and leaves the scene as sharp as it was, that learning having taken up as much
-  already. Of what a held-out photo still lacks when it is lined up to the scene, most is
+  0.6 dB of that. Of what a held-out photo still lacks when it is lined up to the scene, most is
   its own exposure; what the rest of the softness comes from has not been found.
 - **Drift.** A photo's pose and its picture disagree by 0.6 degrees between photos taken
   seconds apart and by 1.2 between photos taken eight minutes apart. Over a walk of 25
-  minutes, where the headset has the cameras and the shape COLMAP gives the walk are 2 to
-  3 cm apart at the median, 4 to 5 for the worst tenth. The scene is kept on the
-  headset's.
-- **The correction from the photos has only been replayed.** It has run on recorded scans
-  given to the trainer again, not on a headset as it scans, and Darkroom Backend 2.1 does
-  not have it. A headset that tracks worse than ours has only been made up, by spoiling
-  the poses of a recorded scan.
+  minutes, where the headset has the cameras and the shape COLMAP gave the walk from its
+  photos are 2 to 3 cm apart at the median, 4 to 5 for the worst tenth.
+- **A headset that tracks worse than ours.** What the training learns of each moment's
+  pose takes up our headset's error, a fifth to a third of a degree. It did not take up a
+  degree and 2 cm at random, put on a recorded scan on purpose: that scan came to 27.3 dB,
+  each held-out photo first lined up, where it comes to 30.4 as it was scanned. COLMAP beside the training brought it to
+  29.5, and was taken out all the same, no scan from a headset having needed it. Whether
+  another headset would has not been tried.
 - **A slower computer builds a thinner scene.** How many Gaussians a new photo starts
   with goes by how far the scene has grown when it arrives, and that by how fast the
   training runs. On one walk, with the processor busy with something else, the run ended
@@ -331,15 +316,15 @@ demo/                   how the demo footage was made: offline renders, shots, t
   with it.
 - It has been run on one Quest 3, and the web page before it on one Quest 3S as well.
   The 16 ms between a photo's timestamp and the moment it was taken, and the angle
-  between the two cameras, were measured on that one; both are measured again on every
-  scan that COLMAP corrects.
+  between the two cameras, were measured on that one. The angle is learnt again on every
+  scan; the 16 ms is not measured again.
 
 ## Credits
 
 - [gsplat](https://github.com/nerfstudio-project/gsplat) for differentiable Gaussian rasterisation and densification
 - [Spark](https://github.com/sparkjsdev/spark) for Gaussian splat rendering in three.js and WebXR, and its 16-byte layout
 - [three.js](https://threejs.org/)
-- [COLMAP](https://github.com/colmap/colmap), which corrects the headset's poses from the photos while a scan trains
+- [COLMAP](https://github.com/colmap/colmap), which the headset's poses, its cameras' calibration and its photos' timestamps were measured against; it is not part of what runs
 - [OpenQuestCapture](https://github.com/samuelm2/OpenQuestCapture), whose recordings and lens-pose convention the first working pipeline was built on
 
 Early tests used a gsplat installation that already existed on a GPU machine and three
