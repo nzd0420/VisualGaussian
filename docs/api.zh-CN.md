@@ -12,7 +12,7 @@
 | `POST /api/stop` | 停止当前训练 |
 | `POST /api/reset` | 停止并丢弃这次训练,观看端不再有内容可显示 |
 | `GET /api/runs` | 最近十次训练的结果:每次结束时的状态,存在录像旁边的 `summaries.jsonl` 里,重置之后仍然查得到 |
-| `GET /api/stream?id=V` | 观看端 `V` 的帧流;加 `&centres=box` 时,有盒子的训练按盒子发位置(见下) |
+| `GET /api/stream?id=V` | 观看端 `V` 的帧流;加 `&centres=box` 时,有盒子的训练按盒子发位置(见下);加 `&watch=1` 表示只是旁观(后端自己的面板):最多一秒一帧,按观看端节奏训练时也不等它 |
 | `POST /api/ack?id=V&run=R&seq=N` | 观看端 `V` 已画完第 `R` 次训练的第 `N` 帧 |
 | `GET /api/recordings`、`GET /api/recording/NAME` | 已完成的录像;下载其中一段(支持 `Range`) |
 
@@ -32,6 +32,9 @@
 | `GET /mirror/stream`, `GET /mirror/status` | 头显画面的 MJPEG 流;帧计数(请求它即算作在看) |
 | `GET /mirror/lens?w=&h=` | 左侧透视相机在头上的位置和视场角 |
 | `POST /login` | 设了访问令牌时:登录页的表单(`token=`),写入 Cookie |
+| `POST /login/once`、`GET /login?once=KEY` | 让启动服务器的程序(它有令牌)打开后端自己的面板:前者带令牌请求,回 `{"key": ...}`,只能用一次、半分钟内有效;浏览器带着这个 key 打开后者,拿到 Cookie 并跳到 `/dashboard.html`。令牌本身不出现在任何地址里 |
+| `GET /dashboard.html`(`/dashboard`) | 后端自己的面板:头显在做什么、训练中的场景、训练的各项数字(`viewer/dashboard.html`、`dashboard.js`) |
+| `GET /dash/state?after=T` | 面板要的全部内容,一次给齐:`headset`(上次收到它的请求是多久前、发来过什么、打开着几个帧流、头部位姿里比 `T`(头显的毫秒)新的那些、app 自己日志的最后几行(地址已去掉),以及 `doing`:`away`、`scanning`、`paused`、`handed`、`walking`、`watching`、`idle`,根据来了哪些请求、什么时候来的判断)、`scan`(同 `/scan/status`)、`training`(同 `/api/status`)、`photos`(这次扫描最新的照片名和总数)、`card`(显卡,来自 `nvidia-smi`)。带 `X-Darkroom-Page` 头的请求(面板自己的)和启动器的 `User-Agent` 不算头显的 |
 
 设了 `ACCESS_TOKEN` 后,其余所有路由对不带令牌的请求一律回 401。
 

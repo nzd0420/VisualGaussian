@@ -121,6 +121,34 @@ computer the headset is paired with, and the settings: training steps, the most 
 picture may be, and English or Chinese. Nothing that ends a task happens on one press:
 finishing a scan, starting over, resetting and leaving each ask first.
 
+## On the computer
+
+The backend has a page of its own: "Open the dashboard" in Darkroom Backend's window, or
+`http://localhost:6006/dashboard.html` on the computer that runs the servers.
+
+![The backend's page while a made-up scan of two rooms trains](docs/dashboard.jpg)
+
+(The picture is of a made-up scan of two rooms, sent by `scripts/synthetic_scan.py` as a
+headset would send it, at the point where it walks on into the second room. The three
+lines of the log were sent by hand: a made-up headset has no log of its own.)
+
+- **What the headset is doing,** read off the requests it sends: scanning, a scan paused
+  or handed over, walking on and adding photos, looking at the scene, idle, or not heard
+  from. With it the photos as they arrive and the app's own log.
+- **The scene as it trains,** in three dimensions, from the same frame stream the headset
+  gets: free to turn, from above with the ceiling cut away, or as the headset sees it,
+  following the head. Where each photo was taken and the way walked are drawn in it, and
+  the headset itself where the head is now.
+- **The training's figures:** the step, the Gaussians, the speed, how the held-out photos
+  look over the run (the scan's own and those added since, apart), and what the run came
+  to when it ends. In English or Chinese.
+
+It draws on the graphics card that is training, so it is sparing: a frame of the scene a
+second at the most, and nothing drawn unless something has changed.
+A scan of 242 photos replayed with the page open the whole time came to 23.7 dB on
+held-out photos, 30.4 with each first lined up, and 353,300 Gaussians; without the page,
+23.9, 30.5 and 354,507, which is as far apart as two runs are anyway.
+
 ## Measured
 
 On a Quest 3. Every eighth moment of a scan is held out of training, the photos of both
@@ -190,7 +218,9 @@ token. It is one token for one user: there is a single training run at a time, a
 whoever has the token sees every scan. [docs/deployment.md](docs/deployment.md) has the
 rest: starting it at every login, restarting it after a crash, taking new commits by
 itself, and running it on a rented GPU instance instead. For a backend started this way,
-`python scripts/pair_code.py` shows the pairing code (`pip install segno`).
+`python scripts/pair_code.py` shows the pairing code (`pip install segno`), and the
+backend's own page is at `http://localhost:6006/dashboard.html`, which asks for the token
+once.
 
 To check a running backend without a headset, send it a ray-traced scan through the same
 upload, conversion, training and frame-stream path:
@@ -255,7 +285,8 @@ server/
   live_server.py        training loop, frame packing, stream, recorder, HTTP API
   growth.py             a scene that grows while it trains: the parts that need no GPU
 scripts/
-  dev_proxy.py          receives scans, forwards /api, checks the access token, serves the web viewer
+  dev_proxy.py          receives scans, forwards /api, checks the access token, serves the pages
+  dashboard.py          what the backend's own page is told: what the headset is doing, the graphics card
   webxr_scan.py         photos and head poses -> COLMAP workspace -> start training
   quest_cameras.json    lens calibration of our Quest 3, for photos sent without their own
   run_local.py          run both servers on one computer
@@ -271,7 +302,8 @@ scripts/
   pull_capture.sh, quest_to_colmap.py    an OpenQuestCapture recording -> COLMAP workspace
   local.env.example     copy to local.env: your own addresses and access token (not tracked)
   hooks/pre-push        refuses a push that carries your address or token
-viewer/                 the WebXR page the project began with (docs/web-viewer.md)
+viewer/                 dashboard.html, dashboard.js: the backend's own page, for the computer's screen
+                        the rest: the WebXR page the project began with (docs/web-viewer.md)
   vendor/               three.js r180 and Spark 2.4.0
 docs/                   see "How it works"
 demo/                   how the demo footage was made: offline renders, shots, the cut
@@ -295,6 +327,11 @@ demo/                   how the demo footage was made: offline renders, shots, t
   each held-out photo first lined up, where it comes to 30.4 as it was scanned. COLMAP beside the training brought it to
   29.5, and was taken out all the same, no scan from a headset having needed it. Whether
   another headset would has not been tried.
+- **The backend's page has not been watched with a headset on.** It has been tried on
+  recorded scans given to the trainer again and on a made-up headset
+  (`scripts/synthetic_scan.py`), which sends photos, depth and the head's path as the
+  app does, but not the app's log, and does not press buttons. What the headset is doing
+  is read off its requests, so a headset that is on and sends nothing shows as idle.
 - **A slower computer builds a thinner scene.** How many Gaussians a new photo starts
   with goes by how far the scene has grown when it arrives, and that by how fast the
   training runs. On one walk, with the processor busy with something else, the run ended

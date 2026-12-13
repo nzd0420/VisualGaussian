@@ -48,6 +48,8 @@ from urllib.parse import parse_qs, urlparse
 
 import re
 
+import dashboard
+import webxr_scan
 from webxr_scan import Scans, checked_pose, lens_in_head, photo_poses, read_poses, settings
 
 ROOT = (Path(__file__).resolve().parent.parent / "viewer").resolve()
@@ -302,7 +304,13 @@ def new_token() -> str:
     return token
 
 
-def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token=""):
+def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="", headset=None):
+    # For the backend's own page (viewer/dashboard.html, GET /dash/state): what the
+    # headset has sent of late, keys that open the page once, a scan's newest photos,
+    # and this computer's graphics card.
+    headset = headset or dashboard.Headset()
+    once, photos, card = dashboard.Once(), dashboard.Photos(), dashboard.Card()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -344,11 +352,59 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
             if not token or not self._matches(form.get("token", [""])[0].strip()):
                 time.sleep(0.5)
                 return self._refuse("That is not the token.", page=True)
+            # Back to the backend's own page if that is where the token was asked for.
+            asked = urlparse(self.headers.get("Referer", "")).path
+            to = "/dashboard.html" if asked in ("/dashboard", "/dashboard.html") else "/"
+            self._reply(303, extra={"Location": to, "Set-Cookie": self._cookie()})
+
+        def _cookie(self) -> str:
             # Over plain HTTP only this computer itself is served, and it needs no Secure.
             local = self.headers.get("Host", "").split(":")[0] in ("localhost", "127.0.0.1")
-            cookie = (f"{COOKIE}={token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"
-                      + ("" if local else "; Secure"))
-            self._reply(303, extra={"Location": "/", "Set-Cookie": cookie})
+            return (f"{COOKIE}={token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"
+                    + ("" if local else "; Secure"))
+
+        def _login_once(self):
+            """GET /login?once=<key>: the program that started the servers, which has the
+            token, asked for the key (POST /login/once) and sent the browser here, so the
+            token itself is in no address. The browser gets the cookie that the login
+            form gives, and the backend's own page."""
+            key = parse_qs(urlparse(self.path).query).get("once", [""])[0]
+            if not token:
+                return self._reply(303, extra={"Location": "/dashboard.html"})
+            if not once.take(key):
+                return self._refuse("That link has been used already, or is too old.", page=True)
+            self._reply(303, extra={"Location": "/dashboard.html", "Set-Cookie": self._cookie()})
+
+        def _own_page(self) -> bool:
+            """Whether it is this server's own page asking, or the program that started
+            the servers: what either asks for is not the headset's doing."""
+            return bool(self.headers.get("X-Darkroom-Page")) or \
+                self.headers.get("User-Agent", "").startswith("darkroom-backend")
+
+        def _dash(self):
+            """GET /dash/state: all that the backend's own page shows, in one answer:
+            what the headset is doing (dashboard.Headset), the scan's status, the
+            training server's, the scan's newest photos and the graphics card.
+            `after`: the head's poses newer than this, in the headset's milliseconds."""
+            try:
+                after = float(parse_qs(urlparse(self.path).query).get("after", ["0"])[0])
+            except ValueError:
+                after = 0.0
+            try:
+                upstream = http.client.HTTPConnection(upstream_host, upstream_port, timeout=5)
+                upstream.request("GET", "/api/status")
+                training = json.loads(upstream.getresponse().read())
+                upstream.close()
+            except (OSError, ValueError):
+                training = {"state": "offline"}
+            scan = scans.report()
+            name = scan.get("id") or (training.get("config") or {}).get("scene", "")
+            said = headset.report(after)
+            said["doing"] = headset.doing(scan, training.get("state", ""))
+            folder = dashboard.scan_folder(webxr_scan.CAPTURES, name) if name else None
+            body = {"headset": said, "scan": scan, "training": training, "photos": photos.of(folder),
+                    "card": None if scans.ssh_host else card.now()}
+            self._reply(200, json.dumps(body).encode(), "application/json")
 
         def _reply(self, code, body=b"", content_type="text/plain", extra=None):
             self.send_response(code)
@@ -431,8 +487,13 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                 pass
 
         def do_GET(self):
+            if self.path.split("?", 1)[0] == "/login":
+                return self._login_once()
             if not self._allowed():
                 return self._refuse()
+            sent = "" if self._own_page() else headset.note(self.path)
+            if self.path.startswith("/dash/state"):
+                return self._dash()
             if self.path.startswith("/mirror/stream"):
                 return self._mirror_stream()
             if self.path.startswith("/mirror/status"):
@@ -493,10 +554,18 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
             if self.path.startswith("/recordings/"):
                 return self._recording(self.path.split("?", 1)[0].rsplit("/", 1)[1])
             if self.path.startswith("/api/stream"):
-                return self._proxy_stream()
+                if sent:
+                    headset.stream(+1)
+                try:
+                    return self._proxy_stream()
+                finally:
+                    if sent:
+                        headset.stream(-1)
             if self.path.startswith("/api/"):
                 return self._proxy("GET")
             relative = self.path.split("?", 1)[0].lstrip("/") or "index.html"
+            if relative == "dashboard":
+                relative = "dashboard.html"
             target = (ROOT / relative).resolve()
             if target.is_dir():
                 target = target / "index.html"
@@ -518,6 +587,8 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
             else:
                 with open(DEBUG / "log.jsonl", "ab") as file:
                     file.write(body.strip() + b"\n")
+                if not self._own_page():
+                    headset.log(body)  # the app's own log, for the backend's page to show
             self._reply(200, b"ok")
 
         def _scan(self):
@@ -555,12 +626,17 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                     scans.add_frame(query["id"], query["side"], int(query["n"]), float(query["t"]),
                                     int(query["w"]), int(query["h"]), body,
                                     given if len(given) == 4 else None, head, seat, noted or None)
+                    if not self._own_page():
+                        headset.photo(query["id"], float(query["t"]), head)
                 elif url.path == "/scan/depth":
                     scans.add_depth(query["id"], float(query["t"]), body)
                 elif url.path == "/scan/path":
                     # While a scan trains and photos are added to it: a piece of the head's
                     # path, which gives the photos it reaches their poses (TopUp).
-                    found = scans.add_path(query["id"], json.loads(body)["poses"])
+                    poses = json.loads(body)["poses"]
+                    found = scans.add_path(query["id"], poses)
+                    if not self._own_page():
+                        headset.path(poses)
                     return self._reply(200, json.dumps(found).encode(), "application/json")
                 elif url.path == "/scan/reset":
                     scans.status = {"state": "idle"}
@@ -585,6 +661,11 @@ def make_handler(upstream_host, upstream_port, fetcher, scans, mirror, token="")
                 return self._login()
             if not self._allowed():
                 return self._refuse()
+            if not self._own_page():
+                headset.note(self.path)
+            if self.path.split("?", 1)[0] == "/login/once":
+                # A key that opens the backend's page once, for whoever has the token.
+                return self._reply(200, json.dumps({"key": once.make()}).encode(), "application/json")
             if self.path.startswith("/mirror/frame"):
                 length = int(self.headers.get("Content-Length") or 0)
                 if length:

@@ -1733,6 +1733,12 @@ CONTENT_TYPES = {
 }
 
 
+# A viewer that only looks on (the backend's own page: /api/stream?watch=1) is sent a
+# frame this many seconds apart at the most: packing a frame takes the training thread's
+# time, and such a viewer is not what the training is for.
+ONLOOKER_S = 1.0
+
+
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1774,14 +1780,19 @@ def make_handler(app: App):
                 return self._recording(url.path.rsplit("/", 1)[1])
             if url.path == "/api/stream":
                 return self._stream(query.get("id", [""])[0] or str(id(self)),
-                                    query.get("centres", [""])[0] == "box")
+                                    query.get("centres", [""])[0] == "box",
+                                    query.get("watch", [""])[0] == "1")
             return self._static(url.path)
 
-        def _stream(self, viewer, boxed=False):
+        def _stream(self, viewer, boxed=False, onlooker=False):
             """Push frames for as long as the viewer stays connected.
 
             `boxed` is a viewer that asked for positions in a box (`centres=box`), which
             a scene that grows has (frame_box); one that did not gets float16 as ever.
+
+            `onlooker` (`watch=1`) is one that looks on from a screen beside the
+            training, the backend's own page: it gets a frame a second at the most, and
+            a run that keeps pace with its viewers (`pace`) does not wait for it.
 
             Each message is `LSPL`, a u32 header length, a JSON header, then `bytes` of
             payload. A header with no payload is a heartbeat.
@@ -1808,7 +1819,9 @@ def make_handler(app: App):
             window = 600_000  # bytes allowed in flight
             with app.ack_cond:
                 app.acks[viewer] = (0, 0)
-                app.viewers += 1
+                if not onlooker:
+                    app.viewers += 1
+            sent_at = 0.0
 
             def settle():
                 """Drop acknowledged frames from `flight` and adapt the window."""
@@ -1835,6 +1848,10 @@ def make_handler(app: App):
                     if full:
                         self._heartbeat(run)
                         continue
+                    if onlooker and time.time() - sent_at < ONLOOKER_S:
+                        time.sleep(0.25)
+                        self._heartbeat(run)
+                        continue
                     session = app.session
                     if session is None:
                         time.sleep(0.3)
@@ -1858,12 +1875,14 @@ def make_handler(app: App):
                     base = current
                     self.wfile.write(message(header, payload))
                     self.wfile.flush()
-                    flight.append(((run, seq), len(payload), time.time()))
+                    sent_at = time.time()
+                    flight.append(((run, seq), len(payload), sent_at))
             except ConnectionError:  # broken pipe, reset, or aborted (Windows)
                 pass
             finally:
                 with app.ack_cond:
-                    app.viewers -= 1
+                    if not onlooker:
+                        app.viewers -= 1
 
         def _recording(self, name):
             """Send a replay file; `Range: bytes=N-` resumes an interrupted download."""

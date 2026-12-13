@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Darkroom Backend</title>
+  <style>
+    /* The backend's own page: what the headset is doing, the scene as it trains, and the
+       training's figures. Dark only: it sits beside a picture of the room.
+       Chart colours and inks are the reference palette's dark steps, on its dark surface. */
+    :root {
+      color-scheme: dark;
+      --plane: #0b0b0b; --surface: #191919; --raised: #222222;
+      --line: #303030; --axis: #474747; --ring: rgba(255, 255, 255, .10);
+      --ink: #efefef; --dim: #9c9c9c;
+      --accent: #7cf3c6;
+      --series-1: #338ced; --series-2: #e76624;
+      --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; height: 100%; background: var(--plane); color: var(--ink);
+      font: 13px/1.45 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+    body { display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
+    button { font: inherit; color: inherit; }
+
+    /* ---- the bar across the top */
+    .bar { display: flex; align-items: center; gap: 16px; padding: 10px 16px;
+      border-bottom: 1px solid var(--line); background: var(--surface); }
+    .brand { display: flex; align-items: baseline; gap: 8px; margin-right: auto; white-space: nowrap; }
+    .brand b { font-size: 16px; letter-spacing: .01em; }
+    .brand span { color: var(--dim); }
+    .mark { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); align-self: center;
+      box-shadow: 0 0 0 3px rgba(124, 243, 198, .18); }
+    .pills { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+    .pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px;
+      border: 1px solid var(--line); background: var(--raised); white-space: nowrap; }
+    .pill .name { color: var(--dim); }
+    .sign { font-size: 11px; line-height: 1; }
+    .sign.good { color: var(--good); } .sign.warning { color: var(--warning); }
+    .sign.critical { color: var(--critical); } .sign.off { color: var(--dim); } .sign.live { color: var(--accent); }
+    .lang { padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised);
+      cursor: pointer; }
+    .lang:hover { border-color: var(--axis); }
+
+    /* ---- three columns: the headset, the scene, the training */
+    main { display: grid; grid-template-columns: 320px minmax(0, 1fr) 360px; gap: 12px; padding: 12px;
+      min-height: 0; }
+    .col { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto;
+      scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+    .card.grow { flex: 1; min-height: 160px; display: flex; flex-direction: column; }
+    h2 { margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+      color: var(--dim); }
+    :lang(zh) h2 { letter-spacing: .04em; font-size: 12px; }
+
+    /* what the headset is doing */
+    .now { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 12px; }
+    .glyph { flex: none; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+      background: var(--raised); border: 1px solid var(--line); font-size: 16px; color: var(--dim); }
+    .glyph.live { color: var(--accent); border-color: rgba(124, 243, 198, .45); }
+    .glyph.live.beat { animation: beat 1.6s ease-in-out infinite; }
+    @keyframes beat { 50% { box-shadow: 0 0 0 5px rgba(124, 243, 198, .12); } }
+    @media (prefers-reduced-motion: reduce) { .glyph.live.beat { animation: none; } }
+    .doing { font-size: 17px; font-weight: 600; line-height: 1.25; }
+    .note { color: var(--dim); margin-top: 2px; }
+    dl.facts { display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; margin: 0; }
+    dl.facts dt { color: var(--dim); }
+    dl.facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+    /* the newest photos */
+    .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .pair figure { margin: 0; position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden;
+      background: var(--raised); border: 1px solid var(--line); }
+    .pair img, .strip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .pair figcaption { position: absolute; left: 6px; bottom: 5px; padding: 1px 6px; border-radius: 6px;
+      background: rgba(11, 11, 11, .7); font-size: 11px; color: var(--ink); }
+    .strip { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; margin-top: 6px; }
+    .strip div { aspect-ratio: 1; border-radius: 5px; overflow: hidden; background: var(--raised); }
+    .hollow { color: var(--dim); padding: 18px 0 6px; text-align: center; }
+
+    /* the headset's own log */
+    #log { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 0;
+      font: 11.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--dim);
+      scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+    #log li { padding: 2px 0; border-bottom: 1px solid rgba(255, 255, 255, .04); overflow-wrap: anywhere; }
+    #log li:first-child { color: var(--ink); }
+    #log time { color: var(--axis); margin-right: 8px; }
+
+    /* ---- the scene */
+    .stage { position: relative; min-height: 0; border-radius: 12px; overflow: hidden;
+      border: 1px solid var(--line); background: #060606; }
+    .stage canvas { display: block; width: 100%; height: 100%; }
+    .tools { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; gap: 8px; flex-wrap: wrap;
+      pointer-events: none; }
+    .tools > * { pointer-events: auto; }
+    .group { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: rgba(25, 25, 25, .86);
+      border: 1px solid var(--line); backdrop-filter: blur(8px); }
+    .group button { border: 0; background: transparent; padding: 5px 10px; border-radius: 7px; cursor: pointer;
+      color: var(--dim); white-space: nowrap; }
+    .group button:hover { color: var(--ink); }
+    .group button:disabled { opacity: .4; cursor: default; }
+    .group button:disabled:hover { color: var(--dim); }
+    .group button[aria-pressed="true"] { background: var(--raised); color: var(--ink);
+      box-shadow: inset 0 0 0 1px var(--axis); }
+    .group button:focus-visible, .lang:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .spacer { flex: 1; }
+    .caption { position: absolute; left: 10px; bottom: 10px; padding: 6px 10px; border-radius: 9px;
+      background: rgba(25, 25, 25, .86); border: 1px solid var(--line); backdrop-filter: blur(8px);
+      font-variant-numeric: tabular-nums; color: var(--dim); max-width: calc(100% - 20px); }
+    .caption b { color: var(--ink); font-weight: 600; }
+    .keys { position: absolute; right: 10px; bottom: 10px; color: var(--axis); font-size: 11.5px; }
+    .empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px;
+      color: var(--dim); pointer-events: none; }
+    .empty b { display: block; color: var(--ink); font-size: 16px; margin-bottom: 4px; font-weight: 600; }
+
+    /* ---- the training */
+    .state { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
+    .progress { height: 4px; border-radius: 4px; background: var(--raised); margin: 10px 0 12px; overflow: hidden; }
+    .progress div { height: 100%; width: 0; border-radius: 4px; background: var(--accent); transition: width .4s; }
+    .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+    .tile { background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+    .tile small { display: block; color: var(--dim); }
+    .tile strong { display: block; font-size: 20px; font-weight: 600; line-height: 1.3; }
+    .tile em { font-style: normal; color: var(--dim); font-size: 12px; font-weight: 400; }
+
+    figure.chart { margin: 0 0 14px; }
+    figure.chart:last-of-type { margin-bottom: 0; }
+    .chart header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin-bottom: 4px; }
+    .chart h3 { margin: 0; font-size: 13px; font-weight: 600; white-space: nowrap; }
+    .chart .unit { color: var(--dim); }
+    .legend { display: flex; gap: 12px; margin-left: auto; color: var(--dim); white-space: nowrap; }
+    .legend i { display: inline-block; width: 10px; height: 2px; border-radius: 2px; margin-right: 5px;
+      vertical-align: middle; }
+    .plot { position: relative; }
+    .plot svg { display: block; width: 100%; height: 120px; overflow: visible; }
+    .plot .grid { stroke: var(--line); stroke-width: 1; }
+    .plot .base { stroke: var(--axis); stroke-width: 1; }
+    .plot text { fill: var(--dim); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+    .plot path.series { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+    .plot .cross { stroke: var(--axis); stroke-width: 1; }
+    .plot circle.at { stroke: var(--surface); stroke-width: 2; }
+    .tip { position: absolute; top: 0; pointer-events: none; padding: 6px 9px; border-radius: 8px;
+      background: var(--raised); border: 1px solid var(--axis); white-space: nowrap; z-index: 2;
+      font-variant-numeric: tabular-nums; box-shadow: 0 6px 18px rgba(0, 0, 0, .4); }
+    .tip small { display: block; color: var(--dim); }
+    .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+    .none { color: var(--dim); padding: 30px 0; text-align: center; }
+    details.table { margin-top: 4px; color: var(--dim); }
+    details.table summary { cursor: pointer; width: fit-content; }
+    details.table table { width: 100%; border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    details.table th, details.table td { text-align: right; padding: 2px 4px; border-bottom: 1px solid var(--line);
+      font-weight: 400; }
+    details.table th { color: var(--dim); } details.table td { color: var(--ink); }
+
+    @media (max-width: 1180px) {
+      body { overflow: auto; grid-template-rows: auto auto; }
+      main { grid-template-columns: 1fr 1fr; }
+      .stage { grid-column: 1 / -1; grid-row: 1; height: 56vh; }
+      .col { overflow: visible; }
+    }
+    @media (max-width: 720px) { main { grid-template-columns: 1fr; } .pills { display: none; } }
+  </style>
+  <script type="importmap">
+    { "imports": {
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/addons/",
+        "@sparkjsdev/spark": "./vendor/spark.module.js"
+    } }
+  </script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><i class="mark"></i><b>Darkroom</b><span data-t="backend">Backend</span></div>
+    <div class="pills">
+      <span class="pill" id="pillHeadset"><span class="sign off">○</span><span class="name" data-t="headset">Headset</span><span class="value">–</span></span>
+      <span class="pill" id="pillTraining"><span class="sign off">○</span><span class="name" data-t="training">Training</span><span class="value">–</span></span>
+      <span class="pill" id="pillCard" hidden><span class="name" data-t="card">Graphics card</span><span class="value">–</span></span>
+    </div>
+    <button class="lang" id="lang" type="button">中文</button>
+  </header>
+
+  <main>
+    <aside class="col">
+      <section class="card">
+        <h2 data-t="headset">Headset</h2>
+        <div class="now">
+          <div class="glyph" id="glyph">○</div>
+          <div><div class="doing" id="doing">–</div><div class="note" id="doingNote"></div></div>
+        </div>
+        <dl class="facts" id="headsetFacts"></dl>
+      </section>
+      <section class="card">
+        <h2 data-t="photos">Newest photos</h2>
+        <div id="photosNone" class="hollow" data-t="photosNone">No photos yet.</div>
+        <div id="photosSome" hidden>
+          <div class="pair">
+            <figure><img id="photoLeft" alt=""><figcaption data-t="left">left</figcaption></figure>
+            <figure><img id="photoRight" alt=""><figcaption data-t="right">right</figcaption></figure>
+          </div>
+          <div class="strip" id="strip"></div>
+        </div>
+      </section>
+      <section class="card grow">
+        <h2 data-t="log">The headset's log</h2>
+        <ol id="log"></ol>
+        <div id="logNone" class="hollow" data-t="logNone">Nothing yet. The app sends its log as it runs.</div>
+      </section>
+    </aside>
+
+    <section class="stage" id="stage">
+      <div class="tools">
+        <div class="group" role="group" id="views">
+          <button type="button" data-view="free" aria-pressed="true" data-t="viewFree">Free</button>
+          <button type="button" data-view="top" aria-pressed="false" data-t="viewTop">From above</button>
+          <button type="button" data-view="head" aria-pressed="false" data-t="viewHead">Headset's view</button>
+        </div>
+        <span class="spacer"></span>
+        <div class="group" role="group" id="layers">
+          <button type="button" data-layer="splats" aria-pressed="true" data-t="layerSplats">Gaussians</button>
+          <button type="button" data-layer="cameras" aria-pressed="true" data-t="layerCameras">Photos</button>
+          <button type="button" data-layer="path" aria-pressed="true" data-t="layerPath">Path</button>
+          <button type="button" data-layer="grid" aria-pressed="true" data-t="layerGrid">Floor</button>
+        </div>
+      </div>
+      <div class="empty" id="empty"><div><b data-t="emptyTitle">No scene yet</b><span data-t="emptyNote">A scan shows here as soon as it starts to train.</span></div></div>
+      <div class="caption" id="caption" hidden></div>
+      <div class="keys" data-t="keys">drag: turn · right-drag: move · wheel: zoom</div>
+    </section>
+
+    <aside class="col">
+      <section class="card">
+        <h2 data-t="training">Training</h2>
+        <div class="state"><span class="sign off" id="trainSign">○</span><span id="trainState">–</span></div>
+        <div class="progress"><div id="bar"></div></div>
+        <div class="tiles">
+          <div class="tile"><small data-t="step">Step</small><strong id="tileStep">–</strong></div>
+          <div class="tile"><small data-t="gaussians">Gaussians</small><strong id="tileCount">–</strong></div>
+          <div class="tile"><small data-t="speed">Speed</small><strong id="tileSpeed">–</strong></div>
+          <div class="tile"><small data-t="heldOut">Held-out photos</small><strong id="tilePsnr">–</strong></div>
+        </div>
+        <figure class="chart" id="chartPsnr"></figure>
+        <figure class="chart" id="chartCount"></figure>
+      </section>
+      <section class="card">
+        <h2 data-t="scan">Scan</h2>
+        <dl class="facts" id="scanFacts"></dl>
+      </section>
+      <section class="card" id="finalCard" hidden>
+        <h2 data-t="result">Result</h2>
+        <dl class="facts" id="finalFacts"></dl>
+      </section>
+    </aside>
+  </main>
+  <script type="module" src="./dashboard.js"></script>
+</body>
+</html>

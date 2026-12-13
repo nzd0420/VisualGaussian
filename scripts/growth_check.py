@@ -15,6 +15,9 @@ What is checked, on any computer with numpy:
                         for their piece of the path, get the pose the scan itself would
                         have given them, and are handed to the training server (played
                         here by a stand-in that only notes what it is sent)
+  scripts/dashboard.py  what the headset is taken to be doing from the requests it sends,
+  scripts/dev_proxy.py  that the backend's own page is opened once by a key and no more,
+                        and that what the page itself asks is not taken for the headset
 
 What is not: the training itself (server/live_server.py), which needs the GPU. For that,
 scripts/synthetic_scan.py --rooms 2 against a running server.
@@ -39,6 +42,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import dashboard  # noqa: E402
+import dev_proxy  # noqa: E402
 import webxr_scan  # noqa: E402
 from growth import (MomentSplit, Schedule, ViewSampler, borne_out, pair_depths, photo_share,  # noqa: E402
                     place_camera, seed_points, seeds_now, split_views, transform_scale, unsensed,
@@ -810,6 +815,129 @@ def numbering(folder: Path):
           "and so it is for photos that come after the server has been started again")
 
 
+def page(folder: Path):
+    """The backend's own page: what the headset is taken to be doing (dashboard.Headset),
+    and how the page is opened and asked (dev_proxy: /login/once, /login?once=, /dash/state)."""
+    import urllib.error
+    import urllib.request
+    check(dashboard.kind_of("/scan/frame?id=a&side=left") == "photo" and dashboard.kind_of("/api/stream?id=1") == "stream"
+          and dashboard.kind_of("/scan/photo?id=a") == "" and dashboard.kind_of("/dashboard.html") == "",
+          "which requests are a headset's is told by their paths")
+
+    clock = [1000.0]
+    headset = dashboard.Headset(now=lambda: clock[0])
+    idle, receiving, training = {"state": "idle"}, {"state": "receiving"}, {"state": "training"}
+    check(headset.doing(idle, "idle") == "away" and headset.report()["seen"] is None, "a headset never heard from is away")
+    headset.note("/api/status")
+    check(headset.doing(idle, "idle") == "idle", "one that asks how things are is there, and idle")
+    headset.note("/scan/frame?id=scan-a&side=left&n=0")
+    headset.photo("scan-a", 450.0, [0.0, 1.6, 0.0, 0.0, 0.0, 0.0, 1.0])
+    check(headset.doing(receiving, "idle") == "scanning" and headset.report()["photos"] == 1, "one that sends photos is scanning")
+    clock[0] += 8.0
+    headset.note("/scan/status")
+    check(headset.doing(receiving, "idle") == "paused", "with no photo for some seconds the scan is paused")
+    for state in ("building", "starting"):
+        check(headset.doing({"state": state}, "loading") == "handed", f"a finished scan that is {state} is handed over")
+    headset.note("/scan/frame?id=scan-a&side=left&n=1")
+    check(headset.doing(training, "training") == "walking", "photos sent while its scan trains: walking on")
+    clock[0] += 8.0
+    headset.note("/api/status")
+    check(headset.doing(training, "training") == "idle", "no photos and no frames coming: idle")
+    headset.stream(+1)
+    check(headset.doing(training, "training") == "watching" and headset.doing(training, "done") == "watching",
+          "with the scene's frames coming it is watching")
+    headset.stream(-1)
+    headset.stream(-1)
+    check(headset.report()["streams"] == 0, "streams that close are not counted below none")
+    clock[0] += 20.0
+    check(headset.doing(training, "training") == "away" and headset.report()["seen"] == 20.0,
+          "and nothing for a quarter of a minute: away")
+
+    headset.path([[1000.0 + 14 * k, 0.1 * k, 1.6, 0.0, 0.0, 0.0, 0.0, 1.0] for k in range(41)])
+    poses = headset.report()["poses"]
+    check(poses[0][0] == 450.0 and poses[-1][0] == 1560.0 and len(poses) == 12, "of a piece of the path every fourth pose is kept, and its last")
+    check([row[0] for row in headset.report(after_ms=1504.0)["poses"]] == [1560.0], "the page is given the poses newer than those it has")
+    headset.path([[600000.0, 0.0, 1.6, 0.0, 0.0, 0.0, 0.0, 1.0]])
+    headset.path([[20.0, 0.0, 1.6, 0.0, 0.0, 0.0, 0.0, 1.0]])
+    check([row[0] for row in headset.report(after_ms=600000.0)["poses"]] == [20.0],
+          "a headset whose clock has started again starts the path again, for a page that has the old one too")
+    headset.log(json.dumps({"at": 1, "lines": ["paired with https://computer.example.ts.net/x as told",
+                                               "[darkroom] picture clock: 28 ms", "no answer from computer.example.ts.net:443"]}).encode())
+    headset.log(b"not json")
+    lines = [line for _, line in headset.report()["log"]]
+    check(lines == ["paired with <address> as told", "picture clock: 28 ms", "no answer from <address>"],
+          f"an address in the headset's log is not shown: {lines}")
+
+    keys = dashboard.Once(life_s=30.0, now=lambda: clock[0])
+    key = keys.make()
+    check(keys.take(key) and not keys.take(key) and not keys.take("") and not keys.take("x"), "a key opens the page once")
+    late = keys.make()
+    clock[0] += 31.0
+    check(not keys.take(late), "and not after half a minute")
+
+    captures = folder / "captures"
+    scan = captures / "scan-page"
+    (scan / "frames").mkdir(parents=True)
+    (scan / "frames.jsonl").write_text("".join(json.dumps({"side": side, "n": n, "t": 450.0 * n}) + "\n"
+                                                for n in range(9) for side in ("left", "right")))
+    check(dashboard.scan_folder(captures, "scan-page") == scan and dashboard.scan_folder(captures, "scan-page-walk") == scan
+          and dashboard.scan_folder(captures, "scan-none") is None and dashboard.scan_folder(captures, "../x") is None,
+          "a scan's photos are found under its name, also when it is trained again")
+    found = dashboard.Photos().of(scan)
+    check(found["count"] == 18 and len(found["latest"]) == 12 and found["latest"][-1]["name"] == "right_0008.jpg"
+          and dashboard.Photos().of(None)["count"] == 0, "its newest photos are named, and how many there are")
+
+    # The proxy itself, with an access token set and a training server that says nothing.
+    webxr_scan.CAPTURES, webxr_scan.SCENES = captures, folder / "scenes"
+    upstream = Upstream()
+    scans = Scans(*upstream.address, ssh_host="", remote_dir="")
+    secret = "a-token-for-the-check"
+    seen = dashboard.Headset()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), dev_proxy.make_handler(
+        *upstream.address, None, scans, dev_proxy.Mirror(), secret, seen))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    def ask(path, headers=None, data=None):
+        request = urllib.request.Request(base + path, data=data, headers=headers or {})
+        try:
+            with urllib.request.build_opener(Stay).open(request, timeout=10) as reply:
+                return reply.status, reply.headers, reply.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers, error.read()
+
+    bearer = {"Authorization": "Bearer " + secret}
+    check(ask("/dash/state")[0] == 401 and ask("/login/once", data=b"")[0] == 401
+          and ask("/dashboard.html")[0] == 401, "without the token nothing of the page is given")
+    status, _, body = ask("/dash/state", {**bearer, "X-Darkroom-Page": "1"})
+    state = json.loads(body)
+    check(status == 200 and state["headset"]["doing"] == "away" and state["headset"]["seen"] is None
+          and state["training"] == {"state": "offline"} and state["scan"] == {"state": "idle"},
+          "the page is told all in one answer, and its own asking is not the headset's")
+    ask("/scan/status", {**bearer, "User-Agent": "darkroom-backend"})
+    check(seen.report()["seen"] is None, "nor is the asking of the program that started the servers")
+    ask("/scan/status", bearer)
+    state = json.loads(ask("/dash/state", {**bearer, "X-Darkroom-Page": "1"})[2])
+    check(state["headset"]["doing"] == "idle" and state["headset"]["sent"]["poll"]["count"] == 1,
+          "a headset that asks is seen")
+    status, _, body = ask("/login/once", bearer, b"")
+    key = json.loads(body)["key"]
+    status, headers, _ = ask(f"/login?once={key}")
+    cookie = headers.get("Set-Cookie", "")
+    check(status == 303 and headers.get("Location") == "/dashboard.html" and cookie.startswith(f"{dev_proxy.COOKIE}={secret};")
+          and "HttpOnly" in cookie and key != secret, "a key opens the page in a browser, which gets the cookie")
+    check(ask(f"/login?once={key}")[0] == 401 and ask("/login?once=")[0] == 401 and ask("/login")[0] == 401,
+          "the same key does not open it again, and no key opens nothing")
+    status, _, body = ask("/dashboard.html", {"Cookie": cookie.split(";")[0]})
+    check(status == 200 and b"dashboard.js" in body and ask("/dashboard", {"Cookie": cookie.split(";")[0]})[0] == 200,
+          "with the cookie the page is served")
+    server.shutdown()
+
+
 def main():
     schedule()
     sampler()
@@ -823,6 +951,7 @@ def main():
         numbering(folder)
         sensor(folder)
         lens_pose(folder)
+        page(folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print(f"growth check: {checks} checks passed")

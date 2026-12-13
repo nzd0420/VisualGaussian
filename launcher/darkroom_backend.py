@@ -268,6 +268,23 @@ def token() -> str:
     return ""
 
 
+def page_link(token: str) -> str:
+    """The address that opens the backend's own page in a browser (viewer/dashboard.html:
+    what the headset is doing, the scene as it trains). The proxy gives a key for the
+    token, good once and for half a minute, and the address carries that: the token
+    itself is in no address. Nothing when the servers do not answer."""
+    request = urllib.request.Request(f"http://127.0.0.1:{PORT}/login/once", data=b"", method="POST",
+                                     headers={"User-Agent": "darkroom-backend"})
+    if token:
+        request.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(request, timeout=6) as reply:
+            key = json.loads(reply.read() or b"{}").get("key", "")
+    except (OSError, ValueError):
+        return ""
+    return f"http://127.0.0.1:{PORT}/login?once={key}" if key else ""
+
+
 def port_holder(port: int) -> str:
     """The program listening on a port, as a path, or nothing."""
     script = (f"(Get-Process -Id (Get-NetTCPConnection -LocalPort {port} -State Listen "
@@ -355,8 +372,10 @@ def window():
 
     buttons = ttk.Frame(root)
     buttons.pack(fill="x", **pad)
+    page_button = ttk.Button(buttons)
+    page_button.pack(side="left")
     pair_button = ttk.Button(buttons)
-    pair_button.pack(side="left")
+    pair_button.pack(side="left", padx=(8, 0))
     guide_button = ttk.Button(buttons)
     guide_button.pack(side="left", padx=8)
     logs_button = ttk.Button(buttons)
@@ -380,6 +399,7 @@ def window():
         labels["setup"].configure(text=say("Environment", "运行环境"))
         labels["servers"].configure(text=say("Servers", "服务器"))
         labels["public"].configure(text=say("Public address", "公网地址"))
+        page_button.configure(text=say("Open the dashboard", "打开面板"))
         pair_button.configure(text=say("Pair a headset", "绑定头显"))
         guide_button.configure(text=say("Tailscale setup", "Tailscale 配置教程"))
         logs_button.configure(text=say("Open the logs folder", "打开日志文件夹"))
@@ -387,9 +407,11 @@ def window():
         hint.configure(text=say(
             "Leave this window open while you use the headset: closing it stops the servers. "
             "The headset app is the same for every computer: it learns this one from the QR code under "
-            "\"Pair a headset\".",
+            "\"Pair a headset\". The dashboard opens in your browser and shows what the headset is doing "
+            "and the scene as it trains.",
             "使用头显期间请保持这个窗口开着:关掉它服务器就停了。头显 app 对所有电脑都是同一个,"
-            "它通过\"绑定头显\"里的二维码认识这台电脑。"))
+            "它通过\"绑定头显\"里的二维码认识这台电脑。面板会在浏览器里打开,显示头显正在做什么,"
+            "以及场景训练的实时画面。"))
 
         values["card"].configure(text=state["card"] or say("looking...", "检测中…"))
         colour("card", "ok" if state["card"] else "wait")
@@ -424,6 +446,7 @@ def window():
             values["public"].configure(text=why)
             colour("public", "wait" if tail.get("funnel") else "bad")
         pair_button.state(["!disabled"] if state["public"] == "ok" and state["token"] else ["disabled"])
+        page_button.state(["!disabled"] if state["servers"] == "up" else ["disabled"])
         if state["guide"] is not None:
             state["guide"]()
 
@@ -540,6 +563,19 @@ def window():
             "二维码里有这台电脑的访问令牌:不要把它的照片发到网上。")).pack(padx=40, pady=(0, 30))
 
     pair_button.configure(command=show_code)
+
+    # ---- the backend's own page
+    def open_page():
+        def work():
+            link = page_link(state["token"])
+            if link:
+                webbrowser.open(link)
+            else:
+                tell(say("The dashboard could not be opened: the servers do not answer.",
+                         "打不开面板:服务器没有回应。"))
+        threading.Thread(target=work, daemon=True).start()
+
+    page_button.configure(command=open_page)
     logs_button.configure(command=lambda: os.startfile(APP / "logs") if (APP / "logs").is_dir() else None)  # noqa: S606
 
     # ---- the work, on threads of its own

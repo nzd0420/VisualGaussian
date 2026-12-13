@@ -30,6 +30,14 @@ carries it. On a computer with an NVIDIA card and a current driver, double-click
    yours, and stays the same across restarts.
 4. **Pairing.** "Pair a headset" shows the QR code with that address and the token. The
    headset app, which is the same for every computer, reads it through its camera.
+5. **The dashboard.** "Open the dashboard" opens the backend's own page in your browser:
+   what the headset is doing, the scene as it trains, drawn in three dimensions with
+   where each photo was taken, and the training's figures. The window asks the server
+   for a key that is good once and sends the browser there with it, so the page opens
+   without the token being typed and the token is in no address. The page is on this
+   computer (`http://127.0.0.1:6006/dashboard.html`); through the public address it asks
+   for the token like everything else. It draws on the same graphics card that trains,
+   so it draws only when there is something new, a frame a second at the most.
 
 It does not update itself: a new version is a new exe, which keeps the environment and
 everything scanned. A backend already running on port 6006 that is not its own is left

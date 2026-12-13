@@ -12,7 +12,7 @@ Training server:
 | `POST /api/stop` | Stop the current run |
 | `POST /api/reset` | Stop, and drop the run so viewers have nothing left to show |
 | `GET /api/runs` | What the last ten runs came to: the status of each as it ended, kept in `summaries.jsonl` beside the recordings, so that a reset leaves something to read |
-| `GET /api/stream?id=V` | Frame stream for viewer `V`; with `&centres=box`, positions in a box where the run has one (below) |
+| `GET /api/stream?id=V` | Frame stream for viewer `V`; with `&centres=box`, positions in a box where the run has one (below); with `&watch=1`, for a viewer that only looks on (the backend's own page): a frame a second at the most, and a run that keeps pace with its viewers does not wait for it |
 | `POST /api/ack?id=V&run=R&seq=N` | Viewer `V` has drawn frame `N` of run `R` |
 | `GET /api/recordings`, `GET /api/recording/NAME` | Finished recordings; download one (supports `Range`) |
 
@@ -32,6 +32,9 @@ Training server:
 | `GET /mirror/stream`, `GET /mirror/status` | The headset's view as MJPEG; the frame count (asking it counts as watching) |
 | `GET /mirror/lens?w=&h=` | Where the left passthrough camera is on the head, and its field of view |
 | `POST /login` | With an access token set: the login page's form (`token=`); sets the cookie |
+| `POST /login/once`, `GET /login?once=KEY` | For opening the backend's own page from the program that started the servers, which has the token: the first, sent with the token, answers `{"key": ...}`, good once and for half a minute; a browser sent to the second with that key gets the cookie and is passed on to `/dashboard.html`. The token itself is in no address |
+| `GET /dashboard.html` (`/dashboard`) | The backend's own page: what the headset is doing, the scene as it trains, the training's figures (`viewer/dashboard.html`, `dashboard.js`) |
+| `GET /dash/state?after=T` | All that page shows, in one answer: `headset` (when it was last heard from, what it has sent and how long ago, the frame streams it has open, the head's poses newer than `T` in the headset's milliseconds, the end of the app's own log with addresses taken out, and `doing`: `away`, `scanning`, `paused`, `handed`, `walking`, `watching` or `idle`, read off which requests came and when), `scan` (as `/scan/status`), `training` (as `/api/status`), `photos` (the scan's newest photos by name, and how many it has) and `card` (the graphics card, from `nvidia-smi`). A request that carries `X-Darkroom-Page`, as the page's own do, or the launcher's `User-Agent`, is not counted as the headset's |
 
 With `ACCESS_TOKEN` set, every other route answers 401 to a request without the token.
 
