@@ -123,6 +123,25 @@ namespace Darkroom.EditorTools
                 // across a quad, and some pixels round the other way: a few in a hundred, by
                 // a level or two.
                 if (tightDiffer > 0 || triangleDiffer * 10 > after.Length || triangleMost > 24) failed = true;
+                // Not the same picture, and not meant to be: how far it is from the whole
+                // one when each Gaussian is drawn less far out.
+                foreach (float cut in new[] { 2f, 1.8f })
+                {
+                    cloud.Cut = cut;
+                    Color32[] less = Draw(cloud, target, eyeViews, projections, width, height, ahead: true);
+                    cloud.Cut = SplatCloud.WholeCut;
+                    double squares = 0.0;
+                    int most2 = 0;
+                    for (int i = 0; i < after.Length; i++)
+                    {
+                        int dr = after[i].r - less[i].r, dg = after[i].g - less[i].g, db = after[i].b - less[i].b;
+                        squares += dr * dr + dg * dg + db * db;
+                        most2 = Mathf.Max(most2, Mathf.Max(Mathf.Abs(dr), Mathf.Max(Mathf.Abs(dg), Mathf.Abs(db))));
+                    }
+                    double decibels = squares > 0.0 ? 10.0 * Math.Log10(255.0 * 255.0 / (squares / (3.0 * after.Length))) : 99.0;
+                    Debug.Log($"[check] view {k}: drawn {cut} deviations out, {decibels:F1} dB from the whole picture (a pixel by {most2} levels at the most)");
+                    if (k == 1) Save(less, width * 2, height, Path.Combine(outFolder, $"view{k}_cut{cut:F1}.png"));
+                }
                 Debug.Log($"[check] view {k}: off the picture left out, {tightDiffer} pixels differ; one triangle each,"
                     + $" {triangleDiffer} differ (by {triangleMost} levels at the most)");
                 int differing = 0, most = 0, covered = 0;
