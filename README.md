@@ -302,6 +302,7 @@ app/                    the headset app, a Unity project
                         Room.cs: the spatial anchors that hold the scene on the room
                         LsplStream.cs: the frame stream; ServerStatus.cs: the run's state
                         SplatCloud.cs, Splats.shader: draw the streamed Gaussians, sorted
+                        Resources/SplatProject.compute: where each falls, worked out once a frame
                         SplatLayer.cs, SplatComposite.shader: on a smaller picture of their
                         own, laid over the eye's
                         DarkroomViewer.cs: ties them together
@@ -314,6 +315,7 @@ app/                    the headset app, a Unity project
   Assets/Editor/        ProjectSetup.cs: set up for a Quest and build, from the command line
                         PairingCheck.cs: the check of the QR reading, without a headset
                         StreamCapture.cs: the command-line check behind app_check.py
+                        RenderCheck.cs: the one behind render_check.py
                         PanelPreview.cs: a picture of the panels, without a headset
 launcher/
   darkroom_backend.py   the backend as one Windows program: environment, servers, Tailscale, pairing code
@@ -332,6 +334,7 @@ scripts/
   synthetic_scan.py     send a ray-traced scan to a running server: a check with no headset
   growth_check.py       checks of growth.py, on any computer with numpy
   app_check.py          run the app's renderer in the Unity editor against a server
+  render_check.py       draw a saved scene both ways the app can, in the editor, and compare
   pose_check.py         sets a scan's poses beside what its pictures say (feature matches)
   calibrate_scan.py     measures the camera-to-pose time offset on a recorded scan
   deploy_cloud.sh, setup_cloud.sh    put the backend on a cloud GPU instance
@@ -379,7 +382,9 @@ demo/                   how the demo footage was made: offline renders, shots, t
   the picture at half size: each pixel is painted 265 times over from where the wearer
   stood. The scenes are as they should be, and a training with fewer Gaussians, tried in
   the headset, was not a scene any more; what has to get faster is how the app draws
-  them, and that is not done ([docs/headset-app.md](docs/headset-app.md)). Outdoors little fades,
+  them, and that is not done. What was measured and tried in the headset that night,
+  and why its GPU runs at 456 MHz of its 640 while passthrough is on, is in
+  [docs/headset-app.md](docs/headset-app.md). Outdoors little fades,
   and nothing but the photos' allowance stops a scene growing: the replay of the walk
   outdoors went to 996,000 Gaussians and took a third longer, for 0.3 dB.
 - **A slower computer builds a thinner scene.** How many Gaussians a new photo starts

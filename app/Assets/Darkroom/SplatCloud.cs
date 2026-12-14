@@ -20,8 +20,9 @@ namespace Darkroom
     /// Where each Gaussian falls on an eye's picture is worked out once a frame by a
     /// compute shader (Project), and drawing only places the corners of its quad
     /// (DrawProjected). Without the compute shader, or with `Ahead` off, every corner
-    /// works it out for itself as it always did (Draw): the same picture, at several
-    /// times the work for the GPU.
+    /// works it out for itself as it always did (Draw): the same picture, in the same GPU
+    /// time by the headset's measure, but with it the wearer found a heavy scene lagging
+    /// behind a turning head (see SplatProject.compute).
     /// </summary>
     public sealed class SplatCloud : IDisposable
     {

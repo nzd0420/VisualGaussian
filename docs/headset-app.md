@@ -293,16 +293,55 @@ heavy.) At 100 percent the detour changes no pixel.
 A lobby walked for 15 minutes came to 1,126,279 Gaussians (13 December 2026), half of
 those drawn under 0.06 opaque, and from where the wearer had stood each pixel of an
 eye's picture is painted 265 times over (the median of 44 places; 558 at the most). In
-the headset it drew at 13 to 19 frames a second at 50 percent, 36 to 46 ms of GPU time
-a frame with 300,000 to 590,000 in view. What was looked into that evening, on this
-computer unless said otherwise: Gaussians of less than a pixel are not worth leaving
-out (under 0.3 percent of those in view are narrower than half a pixel); not painting
-where the picture is already finished by what is in front would save 21 to 45 percent,
-because each surface is some two hundred faint layers and not solid things hiding one
-another; and a scene trained with fewer Gaussians (54,366, in an experiment that is not
-in the code) held 72 frames a second at 60 percent in the headset and was no scene any
-more but Gaussians one by one. The training is right as it is and stays; what has to
-get faster is how the app draws.
+the headset it draws at 13 to 16 frames a second at 50 percent with 520,000 to 640,000
+in view.
+
+Where the time goes, by the app's own measurement (Settings, "Measure the drawing
+cost") and the headset's log, which agree within a third: 50 to 70 ms of GPU time a
+frame at 50 percent and 140 to 195 at 100, and 13 ms with every quad shrunk to a point
+so that nothing is painted. About three quarters is the painting of pixels. A lighter
+shader does not make it faster (every pixel painted alike: no change), so it is at
+what the GPU paints. And the GPU is held back: with passthrough on, a Quest 3 runs it
+no faster than its second level, 456 MHz of 640, whatever an app asks for (Meta's
+"CPU and GPU levels"; a build that asked for the highest was told yes and the
+headset's log went on saying level 2), and this app has passthrough on from start to
+end, behind the black sheet too, so that the boundary stays hidden.
+
+What was tried that night, in the headset with builds made for it unless said:
+
+- **Where a Gaussian falls worked out once a frame**, by a compute shader, in place of
+  every corner of every quad working it out (`Resources/SplatProject.compute`). The
+  GPU's time did not fall (109 ms against 102 at 70 percent, measured back to back; 61
+  against 62 at 50 another time). But the wearer, who before had the scene lagging
+  behind a turning head and frames dropped, found the lag gone and only the frame rate
+  low. Why is not known. It is the one thing kept. On this computer the two give the
+  same picture but for rounding: about a pixel in a thousand differs, by a few levels of
+  255 (`scripts/render_check.py`, which draws a saved scene both ways in the Unity
+  editor).
+- One triangle a Gaussian in place of a quad: slower (177 to 190 ms at 100 percent
+  against 142 to 154).
+- Quads wholly off an eye's picture not handed to the GPU: no difference outside the
+  noise. An eye needs 83 percent of what the sort keeps.
+- Each Gaussian drawn 2 or 1.8 standard deviations out in place of 2.236: 56 and 39 ms
+  against 63 in one measurement, 61 and 54 against 61 in the other. On this computer
+  the picture is then 37.5 to 41 dB and 32.7 to 36.7 dB from the whole one.
+- The picture drawn over several frames, the last finished one laid over the screen
+  meanwhile where the head had turned to: 60 to 72 frames a second, and worse to look
+  at. Black at the edges on a fast turn, and jerky when walking, the scene itself being
+  drawn anew 2 to 10 times a second and nothing put right for a head that moves.
+- Counted on this computer only: Gaussians of less than a pixel are not worth leaving
+  out (under 0.3 percent of those in view are narrower than half a pixel), and not
+  painting where the picture is already finished by what is in front would save 21 to
+  45 percent, each surface being some two hundred faint layers.
+- A scene trained with fewer Gaussians (54,366, in an experiment that is not in the
+  code) held 72 frames a second at 60 percent and was no scene any more but Gaussians
+  one by one.
+
+The training is right as it is and stays. What is left on the app's side is to paint
+less (a smaller reach, a picture finer in the middle than at the edges, nothing behind
+what is finished), which between them might double the frame rate, or to hold a
+picture and put it right for the head's moving as well as its turning. Neither is done,
+and neither gets this scene to 72 frames a second by drawing alone.
 
 Two savings trade nothing:
 a quad is four vertices with six indices, not six vertices, and Gaussians wholly out of
