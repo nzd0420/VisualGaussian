@@ -290,7 +290,7 @@ whole picture, as the app first did, made the menus unreadable just when a scene
 heavy.) At 100 percent the detour changes no pixel.
 
 **A long walk's scene is more than the smallest picture saves.**
-A lobby walked for 15 minutes came to 1,126,279 Gaussians (13 December 2026), half of
+A lobby walked for 12 minutes came to 1,126,279 Gaussians (13 December 2026), half of
 those drawn under 0.06 opaque, and from where the wearer had stood each pixel of an
 eye's picture is painted 265 times over (the median of 44 places; 558 at the most). In
 the headset it draws at 13 to 16 frames a second at 50 percent with 520,000 to 640,000

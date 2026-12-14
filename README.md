@@ -375,7 +375,7 @@ demo/                   how the demo footage was made: offline renders, shots, t
   ends with several times the Gaussians in use that it had, and takes longer to train:
   the walk of 25 minutes, at the app's own training, 93 minutes for what took 51, with
   over a million Gaussians on the way. **The headset does not draw that many smoothly.**
-  A lobby walked for 15 minutes, 1,126,279 Gaussians at that point of its training, was
+  A lobby walked for 12 minutes, 1,126,279 Gaussians at that point of its training, was
   put up in the headset (`POST /api/show`) and drew at 13 to 16 frames a second with
   the picture at half size: each pixel is painted 265 times over from where the wearer
   stood, and painting pixels is what the time goes on. The scenes are as they should
