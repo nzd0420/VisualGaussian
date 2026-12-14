@@ -101,6 +101,9 @@ namespace Darkroom
         public FrameHeader LastFrame { get; private set; }
         public ServerStatus Status { get; private set; } = new ServerStatus();
         public SplatCloud Cloud => cloud;
+
+        /// <summary>The picture the Gaussians are drawn on.</summary>
+        public SplatLayer Layer => layer;
         public LsplStream Stream => stream;
         /// <summary>There is a server to talk to: the headset has been paired.</summary>
         public bool Bound => stream != null;
@@ -251,6 +254,9 @@ namespace Darkroom
             // have got to since it was scanned (Room). The table top is put where asked.
             cloud.ToWorld = table ? TableToWorld() : Room.ToWorld * roomToWorld;
             Transform eye = Eye;
+            // An order is used for longer when a picture takes several frames, and the
+            // picture shows a little more than the eyes see: more is kept to the sides.
+            cloud.Margin = layer.Frames > 1 ? 1.5f : 1.25f;
             cloud.Sort(eye.position, eye.rotation, Seen(Camera.main));
             // The Gaussians go on a picture of their own (SplatLayer). The camera is told
             // now to lay it over its own; it is filled in just before the camera renders.

@@ -114,7 +114,9 @@ namespace Darkroom
                         + $"sort {cloud.SortMs:F1} ms   upload {cloud.UploadMs:F1} ms")
                     + " | " + (shown != null ? $"step {shown.step}   " : "waiting for the server   ")
                     + state + (error.Length > 0 ? "   " + error : "") + "   |   " + showing + scan
-                    + $" | eye {EyeSize(display)}, Gaussians at {Headset.RenderPercent}%");
+                    + $" | eye {EyeSize(display)}, Gaussians at {Headset.RenderPercent}%"
+                    + (viewer != null && viewer.Layer != null && viewer.Layer.Frames > 1
+                        ? $", a picture in {viewer.Layer.Frames} frames ({viewer.Layer.PerFrame:N0} Gaussians a frame)" : ""));
             }
             since = 0f;
             frames = 0;
@@ -261,6 +263,11 @@ namespace Darkroom
                 rows.Add(Panel.Row.Text($"{fps:F0} / {refresh:F0} fps", $"GPU {gpuMs:F1} ms", dim: true));
                 rows.Add(Panel.Row.Text(Settings.Say("Gaussians drawn at", "高斯绘制大小"),
                     $"{Headset.RenderPercent}% / {Settings.RenderPercent}%", dim: true));
+                if (viewer != null && viewer.Layer != null && viewer.Layer.Frames > 1)
+                {
+                    rows.Add(Panel.Row.Text(Settings.Say("Scene drawn anew", "重建画面更新"),
+                        Settings.Say($"every {viewer.Layer.Frames} frames", $"每 {viewer.Layer.Frames} 帧一次"), dim: true));
+                }
                 SplatCloud cloud = viewer != null ? viewer.Cloud : null;
                 if (cloud != null && cloud.Count > 0)
                 {

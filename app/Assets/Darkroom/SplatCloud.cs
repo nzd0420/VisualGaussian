@@ -22,6 +22,10 @@ namespace Darkroom
     /// (DrawProjected). Without the compute shader, or with `Ahead` off, every corner
     /// works it out for itself as it always did (Draw): the same picture, at several
     /// times the work for the GPU.
+    ///
+    /// A picture can be drawn a part of the order at a time, over several frames
+    /// (SplatLayer). While one is in hand the order on the GPU is held as it is (Hold),
+    /// and a sort that finishes meanwhile waits to be put there (Release).
     /// </summary>
     public sealed class SplatCloud : IDisposable
     {
@@ -61,6 +65,8 @@ namespace Darkroom
         readonly GraphicsBuffer quadIndices; // two triangles over a quad's four corners
         JobHandle sortHandle;
         bool sorting;
+        bool held;    // a picture is in hand: the order on the GPU stays as it is
+        bool waiting; // a finished sort is waiting for it to be let go
         long started;
         int capacity;
         Vector4 centres; // how the frame held writes its centres: see SetFrame
@@ -70,6 +76,18 @@ namespace Darkroom
 
         /// <summary>Gaussians in the order now on the GPU: what a draw call draws.</summary>
         public int Drawn { get; private set; }
+
+        /// <summary>How many of them a picture has to draw (all, but for those left out to
+        /// measure with).</summary>
+        public int Span => Drawn - Skipped;
+
+        /// <summary>Goes up whenever a picture in hand cannot be finished or shown any
+        /// more: another scene, fewer Gaussians, new buffers.</summary>
+        public int Epoch { get; private set; }
+
+        /// <summary>How much wider than what is seen the sort keeps Gaussians, for the head
+        /// turning before its order is used. More when a picture takes several frames.</summary>
+        public float Margin = 1.25f;
 
         /// <summary>From starting the last finished sort to its order reaching the GPU, in
         /// milliseconds. It is picked up once a frame, so this comes in whole frames.</summary>
@@ -133,6 +151,8 @@ namespace Darkroom
             orderBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, capacity, 4);
             if (kept > 0) splatBuffer.SetData(packed, 0, 0, kept * 4);
             Drawn = 0; // the order on the GPU went with the old buffer
+            waiting = false;
+            Epoch++;
         }
 
         /// <summary>
@@ -150,7 +170,12 @@ namespace Darkroom
             if (count > capacity) Allocate(Mathf.NextPowerOfTwo(count));
             NativeArray<byte>.Copy(rows, packed.Reinterpret<byte>(4), count * BytesPerSplat);
             splatBuffer.SetData(packed, 0, 0, count * 4);
-            if (restart || count < Count) Drawn = 0;
+            if (restart || count < Count)
+            {
+                Drawn = 0;
+                waiting = false;
+                Epoch++;
+            }
             Count = count;
             UploadMs = (System.Diagnostics.Stopwatch.GetTimestamp() - began) * 1000f
                 / System.Diagnostics.Stopwatch.Frequency;
@@ -167,6 +192,25 @@ namespace Darkroom
         {
             FinishSort(apply: false);
             Count = Drawn = 0;
+            waiting = false;
+            Epoch++;
+        }
+
+        /// <summary>A picture is begun that will take more than this frame: the order on
+        /// the GPU is not replaced until Release.</summary>
+        public void Hold()
+        {
+            held = true;
+        }
+
+        /// <summary>The picture is done with the order: a sort that finished meanwhile
+        /// goes to the GPU now.</summary>
+        public void Release()
+        {
+            held = false;
+            if (!waiting) return;
+            waiting = false;
+            Upload();
         }
 
         /// <summary>
@@ -190,7 +234,8 @@ namespace Darkroom
         public void Sort(Vector3 eye, Quaternion rotation, Vector4 tangents, bool wait = false)
         {
             if (sorting && (wait || sortHandle.IsCompleted)) FinishSort(apply: true);
-            if (sorting || Count == 0) return;
+            // A finished order that waits is in the array the next sort would write.
+            if (sorting || waiting || Count == 0) return;
             started = System.Diagnostics.Stopwatch.GetTimestamp();
             Matrix4x4 across = ToWorld.transpose;
             sortHandle = new SortJob
@@ -201,7 +246,7 @@ namespace Darkroom
                 Forward = across.MultiplyVector(rotation * Vector3.forward),
                 Right = across.MultiplyVector(rotation * Vector3.right),
                 Up = across.MultiplyVector(rotation * Vector3.up),
-                Edges = tangents * 1.25f,
+                Edges = tangents * Margin,
                 Cull = tangents != Vector4.zero,
                 // A Gaussian reaches three of its standard deviations; 5 cm more covers the
                 // distance between the eyes and the point between them.
@@ -221,6 +266,12 @@ namespace Darkroom
             SortMs = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000f
                 / System.Diagnostics.Stopwatch.Frequency;
             if (!apply) return;
+            if (held) waiting = true;
+            else Upload();
+        }
+
+        void Upload()
+        {
             Drawn = sortedCount.Value;
             if (Drawn > 0) orderBuffer.SetData(sorted, 0, 0, Drawn);
         }
@@ -232,7 +283,6 @@ namespace Darkroom
             block.SetMatrix(ToWorldId, ToWorld);
             block.SetVector(FixedId, centres);
             block.SetFloat(OpacityId, Opacity);
-            block.SetInt(FirstId, Skipped);
         }
 
         int Skipped => Mathf.Clamp(Mathf.RoundToInt(Drawn * SkipFraction), 0, Mathf.Max(0, Drawn - 1));
@@ -244,30 +294,36 @@ namespace Darkroom
         /// Draw into whatever the command buffer is rendering to, `width` by `height`
         /// pixels of it (its viewport), as one eye sees it: `view` takes the world to the
         /// eye, which looks along -z, and `projection` is the eye's as the GPU wants it
-        /// (GL.GetGPUProjectionMatrix).
+        /// (GL.GetGPUProjectionMatrix). With `first` and `many`, only that part of the
+        /// order, counted from the farthest: a picture drawn a part at a time comes out
+        /// the same, as each part is laid over the ones before.
         /// </summary>
-        public void Draw(CommandBuffer commands, Matrix4x4 view, Matrix4x4 projection, int width, int height)
+        public void Draw(CommandBuffer commands, Matrix4x4 view, Matrix4x4 projection, int width, int height,
+            int first = 0, int many = int.MaxValue)
         {
-            if (!Visible) return;
+            many = Mathf.Min(many, Span - first);
+            if (!Visible || many <= 0) return;
             Bind(properties);
             commands.SetGlobalMatrix(ViewId, view);
             commands.SetGlobalMatrix(ProjectionId, projection);
             commands.SetGlobalVector(TargetId, new Vector4(width, height, 0f, 0f));
+            commands.SetGlobalInt(FirstId, Skipped + first);
             commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 0,
-                MeshTopology.Triangles, 6, Drawn - Skipped, properties);
+                MeshTopology.Triangles, 6, many, properties);
         }
 
         /// <summary>
         /// Work out where the Gaussians in the order fall for each of the eyes given (two
         /// at the most), on pictures of `width` by `height` pixels: the views and the
         /// projections as for Draw. To be put in the command buffer before it turns to
-        /// what is drawn into; DrawProjected then draws an eye.
+        /// what is drawn into; DrawProjected then draws an eye. With `first` and `many`,
+        /// only that part of the order, as for Draw.
         /// </summary>
         public void Project(CommandBuffer commands, Matrix4x4[] views, Matrix4x4[] projections, int eyes,
-            int width, int height)
+            int width, int height, int first = 0, int many = int.MaxValue)
         {
-            if (!Visible) return;
-            int count = Drawn - Skipped;
+            int count = Mathf.Min(many, Span - first);
+            if (!Visible || count <= 0) return;
             if (projectedBuffer == null || projectedCapacity < count)
             {
                 // Room for a quarter more than is in view now, so that turning the head
@@ -292,21 +348,23 @@ namespace Darkroom
             commands.SetComputeMatrixArrayParam(projector, ProjectionsId, eyeProjections);
             commands.SetComputeVectorParam(projector, TargetId, new Vector4(width, height, 0f, 0f));
             commands.SetComputeFloatParam(projector, OpacityId, Opacity);
-            commands.SetComputeIntParam(projector, FirstId, Skipped);
+            commands.SetComputeIntParam(projector, FirstId, Skipped + first);
             commands.SetComputeIntParam(projector, CountId, count);
             commands.SetComputeIntParam(projector, EyesId, eyes);
             commands.DispatchCompute(projector, projectKernel, (count + 63) / 64, 1, 1);
         }
 
-        /// <summary>Draw one of the eyes Project worked out, into `width` by `height`
-        /// pixels of whatever the command buffer is rendering to (its viewport).</summary>
-        public void DrawProjected(CommandBuffer commands, int eye, int width, int height)
+        /// <summary>Draw one of the eyes Project worked out, into whatever the command
+        /// buffer is rendering to (its viewport): as many of the order as Project was
+        /// given.</summary>
+        public void DrawProjected(CommandBuffer commands, int eye, int first = 0, int many = int.MaxValue)
         {
-            if (!Visible || projectedBuffer == null) return;
+            many = Mathf.Min(many, Span - first);
+            if (!Visible || projectedBuffer == null || many <= 0) return;
             properties.SetBuffer(ProjectedId, projectedBuffer);
             commands.SetGlobalInt(EyeId, eye);
             commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 1,
-                MeshTopology.Triangles, 6, Drawn - Skipped, properties);
+                MeshTopology.Triangles, 6, many, properties);
         }
 
         public void Dispose()

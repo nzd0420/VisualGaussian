@@ -8,7 +8,10 @@ Takes the last frame of a recording (a run recorded with "record": true, or fram
 positions to look from, and runs the Unity editor on it (app/Assets/Editor/RenderCheck.cs).
 The editor draws each view twice, both eyes side by side: with every corner of every quad
 working out where its Gaussian falls, and with a compute shader working that out once for each
-Gaussian and eye. The two round differently, and a pixel on the very edge of a quad can fall
+Gaussian and eye. It then draws a picture a fifth of the Gaussians at a time, as the headset does
+over several frames when a scene is more than it draws in one, and shows it to an eye that has
+turned since: that must be the picture drawn at once, and what the turned eye would have had
+drawn for itself (a little softer, for being read off another picture). The two round differently, and a pixel on the very edge of a quad can fall
 inside it one way and outside the other (about a pixel in a thousand, by a few levels of 255),
 so it fails if more than five in a thousand differ, or any by more than 24 levels. What it does
 not tell is how much
@@ -92,8 +95,13 @@ def main():
     for k, view in enumerate(found["views"]):
         print(f"view {k}: {view['drawn']:,} of {found['gaussians']:,} Gaussians drawn, {view['covered']:,} of {view['pixels']:,} pixels covered, "
               f"{view['differing']:,} differ" + (f" (by {view['by_at_most']} levels at the most)" if view["differing"] else ""))
-    print("the same picture both ways, but for rounding" if found["same"] else "THE TWO WAYS DIFFER", "| pictures in", out)
-    sys.exit(0 if done.returncode == 0 and found["same"] else 1)
+    print("the same picture both ways, but for rounding" if found["same"] else "THE TWO WAYS DIFFER")
+    for k, view in enumerate(found.get("turned", [])):
+        print(f"view {k}: drawn in {view['frames']} parts, {view['parts_differing']:,} pixels differ from drawn at once"
+              f" (by {view['parts_by_at_most']} levels at the most); shown to an eye that has turned since, "
+              f"{view['turned_db']} dB from that eye's own picture, {view['turned_covered'] * 100:.1f}% of it covered")
+    print("all as it should be" if done.returncode == 0 else "SOMETHING IS WRONG", "| pictures in", out)
+    sys.exit(0 if done.returncode == 0 else 1)
 
 
 if __name__ == "__main__":

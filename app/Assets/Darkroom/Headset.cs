@@ -24,6 +24,15 @@ namespace Darkroom
     /// (SplatLayer.cs): the panels are drawn on the eye's full-size picture whatever the
     /// fraction, because small text is what a smaller picture spoils first.
     ///
+    /// A scene can be more than the headset draws in a frame at any size (a lobby of
+    /// 1,126,279 Gaussians: 68 ms of GPU time at half size, 13 frames a second). So the
+    /// first thing given up is not the size but how often the scene is drawn anew: when
+    /// frames come late, fewer Gaussians are drawn in each (SplatLayer.PerFrame), the
+    /// picture takes several frames, and the last finished one is shown meanwhile, put
+    /// where the head has turned to. The frame rate stays the display's. Only when a
+    /// picture takes more than six frames, under twelve a second, are the Gaussians drawn
+    /// smaller, and they grow again when one takes two or fewer.
+    ///
     /// The headset's boundary is asked to stay hidden. The app is passthrough from start to
     /// end and is for walking round a room, so the grid that a game needs only gets in the
     /// way. The headset grants this only while passthrough is being shown, and may take it
@@ -34,15 +43,21 @@ namespace Darkroom
         // Percent of full size. Below half the reconstruction is plainly soft.
         static readonly int[] Ladder = { 50, 60, 70, 85, 100 };
 
-        const float SlowAfter = 1.2f;   // seconds of late frames before stepping down
-        const float SpareAfter = 5f;    // seconds of spare GPU time before stepping up
+        const float SlowAfter = 1.2f;   // seconds of pictures too slow before stepping down
+        const float SpareAfter = 5f;    // seconds of pictures quick before stepping up
         const float RetryAfter = 30f;   // after a step up had to be undone, before trying it again
+        const int SlowPicture = 6;      // frames a picture may take before the size steps down
+        const int QuickPicture = 2;     // and at or under which it may step up
+        const int FirstShare = 60_000;  // Gaussians a frame, to begin with
+        const int LeastShare = 5_000;
 
         readonly List<XRDisplaySubsystem> displays = new List<XRDisplaySubsystem>();
         readonly List<XRInputSubsystem> inputs = new List<XRInputSubsystem>();
         readonly FrameTiming[] timings = new FrameTiming[1];
         bool floored;
         int wanted;         // the settings' figure the current choice was made under
+        DarkroomViewer viewer;
+        float lateFor, easyFor;
         float slowFor, spareFor, frame = 1f / 72f, heldUntil, settleUntil, boundaryAt;
         int boundarySaid = int.MinValue;
 
@@ -71,10 +86,12 @@ namespace Darkroom
 
         IEnumerator MeasureNow()
         {
-            var viewer = FindFirstObjectByType<DarkroomViewer>();
+            if (viewer == null) viewer = FindFirstObjectByType<DarkroomViewer>();
             SplatCloud cloud = viewer != null ? viewer.Cloud : null;
             if (cloud == null || cloud.Drawn == 0) yield break;
             Measuring = true;
+            int share = viewer.Layer.PerFrame;
+            viewer.Layer.PerFrame = int.MaxValue; // each picture whole, in its own frame
             var found = new StringBuilder();
             int inView = cloud.Drawn;
             bool couldAhead = cloud.WorksAhead;
@@ -107,6 +124,7 @@ namespace Darkroom
             }
             cloud.SkipFraction = 0f;
             cloud.Ahead = true;
+            viewer.Layer.PerFrame = share;
             Measured = found.ToString();
             wanted = 0; // back to what the settings ask for
             Measuring = false;
@@ -174,6 +192,8 @@ namespace Darkroom
             {
                 wanted = Settings.RenderPercent;
                 Apply(wanted, "as set");
+                if (viewer == null) viewer = FindFirstObjectByType<DarkroomViewer>();
+                if (viewer != null && viewer.Layer != null) viewer.Layer.PerFrame = FirstShare;
                 return;
             }
             if (!display.TryGetDisplayRefreshRate(out float refresh) || refresh < 30f) refresh = 72f;
@@ -181,14 +201,40 @@ namespace Darkroom
             frame = Mathf.Lerp(frame, Time.unscaledDeltaTime, 0.1f);
             FrameTimingManager.CaptureFrameTimings();
             float gpu = FrameTimingManager.GetLatestTimings(1, timings) > 0 ? (float)timings[0].gpuFrameTime / 1000f : 0f;
+
+            if (viewer == null) viewer = FindFirstObjectByType<DarkroomViewer>();
+            SplatLayer layer = viewer != null ? viewer.Layer : null;
+            SplatCloud cloud = viewer != null ? viewer.Cloud : null;
+            if (layer == null || cloud == null || !cloud.Visible)
+            {
+                lateFor = easyFor = slowFor = spareFor = 0f;
+                return;
+            }
+
+            // How many Gaussians a frame draws. Late: frames are taking longer than the
+            // display's interval, so each gets fewer. Easy: on time with the GPU done in
+            // well under the interval, so each can take more, up to all of them.
+            int span = Mathf.Max(cloud.Span, 1);
+            int share = Mathf.Min(layer.PerFrame, span);
+            lateFor = frame > budget * 1.15f ? lateFor + Time.unscaledDeltaTime : 0f;
+            easyFor = frame < budget * 1.08f && gpu > 0f && gpu < budget * 0.6f ? easyFor + Time.unscaledDeltaTime : 0f;
+            if (lateFor > 0.2f)
+            {
+                share = Mathf.Max(LeastShare, Mathf.RoundToInt(share * 0.7f));
+                lateFor = easyFor = 0f;
+            }
+            else if (easyFor > 0.6f && share < span)
+            {
+                share = Mathf.RoundToInt(share * 1.2f) + 1000;
+                easyFor = 0f;
+            }
+            layer.PerFrame = share >= span ? int.MaxValue : share;
             if (Time.unscaledTime < settleUntil) return; // a change of size takes a moment itself
 
-            // Late: frames are taking a good deal longer than the display's interval.
-            slowFor = frame > budget * 1.2f ? slowFor + Time.unscaledDeltaTime : 0f;
-            // Spare: on time, and the GPU done in little over half the interval, so that a
-            // picture half as big again would still be drawn in time.
-            bool spare = frame < budget * 1.08f && gpu > 0f && gpu < budget * 0.55f;
-            spareFor = spare ? spareFor + Time.unscaledDeltaTime : 0f;
+            // Slow: a picture takes so many frames that the scene is drawn anew under
+            // twelve times a second. Quick: it takes two or one.
+            slowFor = layer.Frames > SlowPicture ? slowFor + Time.unscaledDeltaTime : 0f;
+            spareFor = layer.Frames <= QuickPicture && frame < budget * 1.08f ? spareFor + Time.unscaledDeltaTime : 0f;
 
             int at = System.Array.IndexOf(Ladder, RenderPercent);
             if (at < 0) at = System.Array.IndexOf(Ladder, 70);
@@ -196,12 +242,12 @@ namespace Darkroom
             {
                 // If this undoes a recent step up, do not try that again for a while.
                 heldUntil = Time.unscaledTime + RetryAfter;
-                Apply(Ladder[at - 1], $"frames at {frame * 1000f:F0} ms, GPU {gpu * 1000f:F0} ms");
+                Apply(Ladder[at - 1], $"a picture took {layer.Frames} frames, {share:N0} Gaussians a frame");
             }
             else if (spareFor > SpareAfter && at < Ladder.Length - 1 && Ladder[at + 1] <= wanted
                      && Time.unscaledTime > heldUntil)
             {
-                Apply(Ladder[at + 1], $"GPU only {gpu * 1000f:F0} ms");
+                Apply(Ladder[at + 1], $"a picture took {layer.Frames} frame{(layer.Frames > 1 ? "s" : "")}");
             }
         }
 
