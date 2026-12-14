@@ -289,7 +289,7 @@ so the panels and their text are as sharp at 50 percent as at 100. (Shrinking th
 whole picture, as the app first did, made the menus unreadable just when a scene got
 heavy.) At 100 percent the detour changes no pixel.
 
-**A long walk's scene is more than the smallest picture saves, and this is not solved.**
+**A long walk's scene is more than the smallest picture saves.**
 A lobby walked for 15 minutes came to 1,126,279 Gaussians (13 December 2026), half of
 those drawn under 0.06 opaque, and from where the wearer had stood each pixel of an
 eye's picture is painted 265 times over (the median of 44 places; 558 at the most). In
@@ -304,8 +304,8 @@ shader does not make it faster (every pixel painted alike: no change), so it is 
 what the GPU paints. And the GPU is held back: with passthrough on, a Quest 3 runs it
 no faster than its second level, 456 MHz of 640, whatever an app asks for (Meta's
 "CPU and GPU levels"; a build that asked for the highest was told yes and the
-headset's log went on saying level 2), and this app has passthrough on from start to
-end, behind the black sheet too, so that the boundary stays hidden.
+headset's log went on saying level 2), and until version 3.4 this app had passthrough
+on from start to end, behind the black sheet too, so that the boundary stayed hidden.
 
 What was tried that night, in the headset with builds made for it unless said:
 
@@ -337,11 +337,27 @@ What was tried that night, in the headset with builds made for it unless said:
   code) held 72 frames a second at 60 percent and was no scene any more but Gaussians
   one by one.
 
-The training is right as it is and stays. What is left on the app's side is to paint
-less (a smaller reach, a picture finer in the middle than at the edges, nothing behind
-what is finished), which between them might double the frame rate, or to hold a
-picture and put it right for the head's moving as well as its turning. Neither is done,
-and neither gets this scene to 72 frames a second by drawing alone.
+**What the app does about it** (version 3.4). It asks the headset for the GPU's highest
+level, and it turns passthrough off when passthrough shows nothing: a finished
+reconstruction alone on screen, nothing being scanned or trained, for two seconds
+(`Controls.cs`). Passthrough is on again at once for the real room, the table top, a
+scan, a training that may still take photos, or a pairing code: it is also what the
+scanner takes its photos with, so while a scene is still training the GPU stays at its
+second level. In the headset, with the lobby: two seconds after passthrough went off
+the headset's log said GPU level 4, 545 MHz, and CPU level 4, level 2 again two seconds
+after it came back, and level 4 once more when it went off a second time; and the lobby
+drew at 18 to 20 frames a second at 50 percent with 470,000 to 560,000 in view, where
+it had drawn at 13 to 16.
+The level above, 599 MHz, would take trading CPU for GPU in the app's manifest, which
+would slow the CPU while scanning; it is not asked for. Without passthrough the headset
+does not agree to hide its boundary: walk inside it, or with it switched off in the
+headset's developer settings, as it was for that look.
+
+The training is right as it is and stays, and 18 to 20 frames a second for a lobby of a
+million Gaussians is where this stands. What would be left to try is to paint less (a
+smaller reach, a picture finer in the middle than at the edges, nothing behind what is
+finished), or to hold a picture and put it right for the head's moving as well as its
+turning. Neither is done.
 
 Two savings trade nothing:
 a quad is four vertices with six indices, not six vertices, and Gaussians wholly out of
@@ -361,8 +377,10 @@ one the app runs and the room stays black: the passthrough layer is never submit
 "Meta Quest: Boundary Visibility" is on as well, and the app asks for the headset's
 boundary to stay hidden: it is for walking round a room with the room in view, and a
 game's grid only gets in the way. The headset grants this only while passthrough is
-shown, and that includes the view of the reconstruction alone, where a black sheet hides
-the room: take care walking in that one. For the same reason there is no "Made with
+shown. That includes the view of the reconstruction alone while a scan or its training
+goes on, where a black sheet hides the room: take care walking in that one. Once the
+training has ended, passthrough is switched off behind that sheet (above), and the
+boundary is the headset's to show again. For the same reason there is no "Made with
 Unity" screen: it comes before passthrough does, and the boundary showed for as long as
 it stayed. The headset's own loading screen is set to show the room as well.
 

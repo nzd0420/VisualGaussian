@@ -306,7 +306,7 @@ app/                    the headset app, a Unity project
                         SplatLayer.cs, SplatComposite.shader: on a smaller picture of their
                         own, laid over the eye's
                         DarkroomViewer.cs: ties them together
-                        Headset.cs: floor-level tracking, the Gaussians' size, no boundary
+                        Headset.cs: floor-level tracking, the Gaussians' size, no boundary, the GPU's level
                         Controls.cs: the buttons and the fade; Backdrop.shader: the black
                         Hud.cs: the status panel; Menu.cs: the menu, the settings and the
                         questions; Settings.cs; Panel.cs, Panel.shader: text on a background
@@ -378,13 +378,14 @@ demo/                   how the demo footage was made: offline renders, shots, t
   the walk of 25 minutes, at the app's own training, 93 minutes for what took 51, with
   over a million Gaussians on the way. **The headset does not draw that many smoothly.**
   A lobby walked for 15 minutes, 1,126,279 Gaussians at that point of its training, was
-  put up in the headset (`POST /api/show`) and drew at 13 to 19 frames a second with
+  put up in the headset (`POST /api/show`) and drew at 13 to 16 frames a second with
   the picture at half size: each pixel is painted 265 times over from where the wearer
-  stood. The scenes are as they should be, and a training with fewer Gaussians, tried in
-  the headset, was not a scene any more; what has to get faster is how the app draws
-  them, and that is not done. What was measured and tried in the headset that night,
-  and why its GPU runs at 456 MHz of its 640 while passthrough is on, is in
-  [docs/headset-app.md](docs/headset-app.md). Outdoors little fades,
+  stood, and painting pixels is what the time goes on. The scenes are as they should
+  be, and a training with fewer Gaussians, tried in the headset, was not a scene any
+  more. Since 3.4 the app asks for the GPU's highest level and turns passthrough off
+  behind a finished reconstruction, without which a Quest 3 holds its GPU at 456 MHz of
+  640: the lobby then draws at 18 to 20. That is where it stands; what was measured and
+  tried on the way is in [docs/headset-app.md](docs/headset-app.md). Outdoors little fades,
   and nothing but the photos' allowance stops a scene growing: the replay of the walk
   outdoors went to 996,000 Gaussians and took a third longer, for 0.3 dB.
 - **A slower computer builds a thinner scene.** How many Gaussians a new photo starts
