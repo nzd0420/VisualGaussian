@@ -16,6 +16,12 @@ namespace Darkroom
     /// A new frame overwrites the same buffers in place. Gaussians blend back to front, so
     /// their order is worked out again whenever the previous sort has finished: a Burst job
     /// on a worker thread, a frame or two behind the head.
+    ///
+    /// Where each Gaussian falls on an eye's picture is worked out once a frame by a
+    /// compute shader (Project), and drawing only places the corners of its quad
+    /// (DrawProjected). Without the compute shader, or with `Ahead` off, every corner
+    /// works it out for itself as it always did (Draw): the same picture, at several
+    /// times the work for the GPU.
     /// </summary>
     public sealed class SplatCloud : IDisposable
     {
@@ -31,9 +37,21 @@ namespace Darkroom
         static readonly int ViewId = Shader.PropertyToID("_SplatView");
         static readonly int ProjectionId = Shader.PropertyToID("_SplatProjection");
         static readonly int TargetId = Shader.PropertyToID("_SplatTarget");
+        static readonly int ProjectedId = Shader.PropertyToID("_Projected");
+        static readonly int ViewsId = Shader.PropertyToID("_SplatViews");
+        static readonly int ProjectionsId = Shader.PropertyToID("_SplatProjections");
+        static readonly int CountId = Shader.PropertyToID("_Count");
+        static readonly int EyesId = Shader.PropertyToID("_Eyes");
+        static readonly int EyeId = Shader.PropertyToID("_Eye");
+        const int ProjectedWords = 8; // for each place in the order and eye: see SplatProject.compute
 
         readonly Material material;
         readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
+        readonly ComputeShader projector;
+        readonly int projectKernel;
+        readonly Matrix4x4[] eyeViews = new Matrix4x4[2], eyeProjections = new Matrix4x4[2];
+        GraphicsBuffer projectedBuffer; // two for each place in the order: one an eye
+        int projectedCapacity;
         NativeArray<uint> packed;   // four words per Gaussian
         NativeArray<uint> sorted;   // indices, far to near
         NativeArray<float> depths;
@@ -69,13 +87,27 @@ namespace Darkroom
         /// <summary>1 draws the scene as trained; lower fades it out.</summary>
         public float Opacity = 1f;
 
+        /// <summary>Work out where the Gaussians fall once a frame, ahead of drawing them
+        /// (when there is a compute shader to do it with). Off: as it was done before,
+        /// by every corner of every quad. For comparing the two.</summary>
+        public bool Ahead = true;
+
+        /// <summary>The Gaussians' places are worked out ahead: call Project, then
+        /// DrawProjected for each eye. Otherwise Draw for each eye.</summary>
+        public bool WorksAhead => Ahead && projector != null;
+
         /// <summary>Leave out this fraction of the Gaussians, the farthest first. Only for
         /// measuring what they cost: the picture is wrong with anything but 0.</summary>
         public float SkipFraction;
 
-        public SplatCloud(Shader shader, int initialCapacity = 320_000)
+        public SplatCloud(Shader shader, ComputeShader projector = null, int initialCapacity = 320_000)
         {
             material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+            if (projector != null && SystemInfo.supportsComputeShaders && material.passCount > 1)
+            {
+                this.projector = projector;
+                projectKernel = projector.FindKernel("Project");
+            }
             buckets = new NativeArray<int>(1 << KeyBits, Allocator.Persistent);
             sortedCount = new NativeReference<int>(Allocator.Persistent);
             quadIndices = new GraphicsBuffer(GraphicsBuffer.Target.Index, 6, sizeof(ushort));
@@ -225,9 +257,62 @@ namespace Darkroom
                 MeshTopology.Triangles, 6, Drawn - Skipped, properties);
         }
 
+        /// <summary>
+        /// Work out where the Gaussians in the order fall for each of the eyes given (two
+        /// at the most), on pictures of `width` by `height` pixels: the views and the
+        /// projections as for Draw. To be put in the command buffer before it turns to
+        /// what is drawn into; DrawProjected then draws an eye.
+        /// </summary>
+        public void Project(CommandBuffer commands, Matrix4x4[] views, Matrix4x4[] projections, int eyes,
+            int width, int height)
+        {
+            if (!Visible) return;
+            int count = Drawn - Skipped;
+            if (projectedBuffer == null || projectedCapacity < count)
+            {
+                // Room for a quarter more than is in view now, so that turning the head
+                // does not mean a new buffer every time; never more than there are.
+                projectedBuffer?.Dispose();
+                projectedCapacity = Mathf.Min(capacity, Mathf.Max(65536, count + count / 4));
+                projectedBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured,
+                    projectedCapacity * 2 * ProjectedWords, 4);
+            }
+            eyes = Mathf.Min(eyes, 2);
+            for (int eye = 0; eye < 2; eye++)
+            {
+                eyeViews[eye] = views[Mathf.Min(eye, eyes - 1)];
+                eyeProjections[eye] = projections[Mathf.Min(eye, eyes - 1)];
+            }
+            commands.SetComputeBufferParam(projector, projectKernel, SplatsId, splatBuffer);
+            commands.SetComputeBufferParam(projector, projectKernel, OrderId, orderBuffer);
+            commands.SetComputeBufferParam(projector, projectKernel, ProjectedId, projectedBuffer);
+            commands.SetComputeMatrixParam(projector, ToWorldId, ToWorld);
+            commands.SetComputeVectorParam(projector, FixedId, centres);
+            commands.SetComputeMatrixArrayParam(projector, ViewsId, eyeViews);
+            commands.SetComputeMatrixArrayParam(projector, ProjectionsId, eyeProjections);
+            commands.SetComputeVectorParam(projector, TargetId, new Vector4(width, height, 0f, 0f));
+            commands.SetComputeFloatParam(projector, OpacityId, Opacity);
+            commands.SetComputeIntParam(projector, FirstId, Skipped);
+            commands.SetComputeIntParam(projector, CountId, count);
+            commands.SetComputeIntParam(projector, EyesId, eyes);
+            commands.DispatchCompute(projector, projectKernel, (count + 63) / 64, 1, 1);
+        }
+
+        /// <summary>Draw one of the eyes Project worked out, into `width` by `height`
+        /// pixels of whatever the command buffer is rendering to (its viewport).</summary>
+        public void DrawProjected(CommandBuffer commands, int eye, int width, int height)
+        {
+            if (!Visible || projectedBuffer == null) return;
+            properties.SetBuffer(ProjectedId, projectedBuffer);
+            commands.SetGlobalInt(EyeId, eye);
+            commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 1,
+                MeshTopology.Triangles, 6, Drawn - Skipped, properties);
+        }
+
         public void Dispose()
         {
             FinishSort(apply: false);
+            projectedBuffer?.Dispose();
             if (packed.IsCreated) packed.Dispose();
             if (sorted.IsCreated) sorted.Dispose();
             if (depths.IsCreated) depths.Dispose();

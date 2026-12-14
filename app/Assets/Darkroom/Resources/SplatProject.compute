@@ -1,0 +1,145 @@
+// Works out, once for each eye, where every Gaussian in the sorted order falls on the
+// picture: its centre, the two axes of its quad in pixels, its colour and its opacity
+// after blur. The vertex shader (the second pass of Splats.shader) then only reads that
+// and places a corner.
+//
+// Before, each of a quad's four corners worked all of it out for itself, and a GPU that
+// draws in tiles runs the vertex shader once to sort the quads into tiles and again to
+// draw them: eight times and more for each Gaussian and eye. On a Quest 3, with 637,000
+// Gaussians in view, that was about 31 ms of a frame whatever the size of the picture.
+//
+// The arithmetic is the vertex shader's own, line for line (Splats.shader, adapted from
+// Spark 2.4.0, MIT: see THIRD_PARTY_NOTICES.md). The picture is the same but for
+// rounding: of the 1.48 million pixels of a lobby in both eyes, 1,100 to 1,650 differ, by
+// five levels of 255 at the most (scripts/render_check.py).
+//
+// What is written, eight words for each place in the order and eye, plain words as the
+// Gaussians themselves are kept (a struct's layout is not the same on every GPU):
+//   0  opacity after blur, times the scene's own (under 0: not drawn)
+//   1  colour, as it is in the Gaussian's first word
+//   2, 3  the centre on the picture, from -1 to 1 across it
+//   4, 5  the quad's first half-axis, in the same measure;  6, 7  its second
+#pragma kernel Project
+
+StructuredBuffer<uint> _Splats; // four words per Gaussian
+StructuredBuffer<uint> _Order;  // Gaussian indices, far to near
+RWStructuredBuffer<uint> _Projected;
+
+float4x4 _SplatToWorld;
+float4 _SplatFixed;
+float4x4 _SplatViews[2];
+float4x4 _SplatProjections[2];
+float4 _SplatTarget;
+float _Opacity;
+int _First;
+int _Count;
+int _Eyes;
+
+static const float MaxStdDev = 2.2360679;
+static const float MinAlpha = 0.5 / 255.0;
+static const float BlurAmount = 0.3;
+static const float MaxPixelRadius = 512.0;
+static const float LnScaleMin = -12.0;
+static const float LnScaleStep = 21.0 / 254.0;
+
+float3x3 rotation(float4 q) // x, y, z, w
+{
+    float x = q.x, y = q.y, z = q.z, w = q.w;
+    return float3x3(
+        1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+        2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+        2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y));
+}
+
+float4 decodeQuaternion(uint u, uint v, uint angle)
+{
+    float2 f = float2(u, v) / 255.0 * 2.0 - 1.0;
+    float3 axis = float3(f, 1.0 - abs(f.x) - abs(f.y));
+    float t = max(-axis.z, 0.0);
+    axis.x += axis.x >= 0.0 ? -t : t;
+    axis.y += axis.y >= 0.0 ? -t : t;
+    axis = normalize(axis);
+    float halfTheta = angle / 255.0 * 3.14159265359 * 0.5;
+    return float4(axis * sin(halfTheta), cos(halfTheta));
+}
+
+void project(uint w0, float3 center, float3 scales, float4 q, int eye, uint at)
+{
+    _Projected[at] = asuint(-1.0); // not drawn, unless it gets to the end
+    float alpha = (w0 >> 24) / 255.0;
+    if (alpha < MinAlpha) return;
+
+    float4x4 toView = mul(_SplatViews[eye], _SplatToWorld);
+    float3 viewCenter = mul(toView, float4(center, 1)).xyz;
+    if (viewCenter.z >= 0.0) return; // behind the eye (view space looks along -z)
+    float4 clipCenter = mul(_SplatProjections[eye], float4(viewCenter, 1));
+    float limit = 1.4 * clipCenter.w;
+    if (abs(clipCenter.x) > limit || abs(clipCenter.y) > limit) return;
+    // Nearer than the near plane or beyond the far one: a quad takes its depth from its
+    // centre, so the GPU would have cut all of it away (depth runs from 0 to w here).
+    if (clipCenter.z < 0.0 || clipCenter.z > clipCenter.w) return;
+
+    float3x3 r = rotation(q);
+    float3x3 rs = float3x3(r[0] * scales, r[1] * scales, r[2] * scales);
+    float3x3 m = mul((float3x3)toView, rs);
+    float3x3 cov = mul(m, transpose(m));
+    float2 size = _SplatTarget.xy;
+    float2 focal = 0.5 * size * float2(_SplatProjections[eye][0][0], _SplatProjections[eye][1][1]);
+    float invZ = 1.0 / viewCenter.z;
+    float2 j1 = focal * invZ;
+    float2 j2 = -(j1 * viewCenter.xy) * invZ;
+    float3 row0 = float3(j1.x, 0, j2.x), row1 = float3(0, j1.y, j2.y);
+    float3 c0 = mul(cov, row0), c1 = mul(cov, row1);
+    float a = dot(row0, c0), b = dot(row0, c1), d = dot(row1, c1);
+
+    float detBefore = a * d - b * b;
+    a += BlurAmount;
+    d += BlurAmount;
+    float det = a * d - b * b;
+    alpha *= sqrt(max(0.0, detBefore / det));
+    if (alpha < MinAlpha) return;
+
+    float mid = 0.5 * (a + d), halfDiff = 0.5 * (a - d);
+    float delta = sqrt(halfDiff * halfDiff + b * b);
+    float eigen1 = mid + delta;
+    float eigen2 = max(0.0, det / eigen1);
+    float2 axis1 = halfDiff >= 0.0 ? float2(delta + halfDiff, b) : float2(b, delta - halfDiff);
+    float length2 = dot(axis1, axis1);
+    axis1 = length2 > 0.0 ? axis1 * rsqrt(length2) : float2(1, 0);
+    float2 axis2 = float2(axis1.y, -axis1.x);
+    float radius1 = min(MaxPixelRadius, MaxStdDev * sqrt(eigen1));
+    float radius2 = min(MaxPixelRadius, MaxStdDev * sqrt(eigen2));
+
+    float2 toPicture = 2.0 / size;
+    float2 middle = clipCenter.xy / clipCenter.w;
+    float2 first = toPicture * (axis1 * radius1), second = toPicture * (axis2 * radius2);
+    _Projected[at] = asuint(alpha * _Opacity);
+    _Projected[at + 1] = w0 & 0xffffff;
+    _Projected[at + 2] = asuint(middle.x);
+    _Projected[at + 3] = asuint(middle.y);
+    _Projected[at + 4] = asuint(first.x);
+    _Projected[at + 5] = asuint(first.y);
+    _Projected[at + 6] = asuint(second.x);
+    _Projected[at + 7] = asuint(second.y);
+}
+
+[numthreads(64, 1, 1)]
+void Project(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= (uint)_Count) return;
+    uint at = _Order[id.x + _First] * 4;
+    uint w0 = _Splats[at], w1 = _Splats[at + 1], w2 = _Splats[at + 2], w3 = _Splats[at + 3];
+
+    float3 center = _SplatFixed.w > 0.0
+        ? _SplatFixed.xyz + _SplatFixed.w * float3(w1 & 0xffff, w1 >> 16, w2 & 0xffff)
+        : float3(f16tof32(w1 & 0xffff), f16tof32(w1 >> 16), f16tof32(w2 & 0xffff));
+    uint3 packedScale = uint3(w3 & 0xff, (w3 >> 8) & 0xff, (w3 >> 16) & 0xff);
+    float3 scales = exp(LnScaleMin + (float3(packedScale) - 1.0) * LnScaleStep);
+    scales *= packedScale != 0; // 0 marks a flat axis
+    float4 q = decodeQuaternion((w2 >> 16) & 0xff, w2 >> 24, w3 >> 24);
+
+    for (int eye = 0; eye < _Eyes; eye++)
+    {
+        project(w0, center, scales, q, eye, (id.x * 2 + eye) * 8);
+    }
+}

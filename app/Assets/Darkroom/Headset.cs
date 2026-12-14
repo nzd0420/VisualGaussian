@@ -58,9 +58,11 @@ namespace Darkroom
         /// <summary>
         /// Find out what the GPU's time goes on, with the scene and the view as they are:
         /// draws at three picture sizes, then at one size with half the Gaussians left out,
-        /// a few seconds each, and reports the GPU time of each. If the time follows the
-        /// number of pixels the cost is in filling them; if it follows the number of
-        /// Gaussians and not the pixels, it is in working each one out. Keep the head still.
+        /// then at that size the way it was drawn before (each corner of each quad working
+        /// out where it falls), a few seconds each, and reports the GPU time of each. If
+        /// the time follows the number of pixels the cost is in filling them; if it follows
+        /// the number of Gaussians and not the pixels, it is in working each one out. Keep
+        /// the head still.
         /// </summary>
         public void Measure()
         {
@@ -75,10 +77,14 @@ namespace Darkroom
             Measuring = true;
             var found = new StringBuilder();
             int inView = cloud.Drawn;
-            foreach (var (percent, skip) in new[] { (50, 0f), (70, 0f), (100, 0f), (70, 0.5f) })
+            bool couldAhead = cloud.WorksAhead;
+            foreach (var (percent, skip, ahead) in new[]
+                { (50, 0f, true), (70, 0f, true), (100, 0f, true), (70, 0.5f, true), (70, 0f, false) })
             {
+                if (!ahead && !couldAhead) continue; // it is drawn that way already
                 RenderPercent = percent;
                 cloud.SkipFraction = skip;
+                cloud.Ahead = ahead;
                 yield return new WaitForSecondsRealtime(1.5f); // the new size settles
                 float gpu = 0f, frames = 0f, began = Time.unscaledTime;
                 int samples = 0;
@@ -93,12 +99,14 @@ namespace Darkroom
                     frames++;
                     yield return null;
                 }
-                string line = $"{percent}%{(skip > 0f ? ", half the Gaussians" : "")}: "
+                string line = $"{percent}%{(skip > 0f ? ", half the Gaussians" : "")}"
+                    + $"{(ahead ? "" : ", each corner on its own")}: "
                     + $"GPU {gpu / Mathf.Max(samples, 1):F1} ms, {frames / 2.5f:F0} fps";
                 found.Append(found.Length > 0 ? "\n" : "").Append(line);
                 Debug.Log($"[darkroom] measured with {inView:N0} Gaussians in view: {line}");
             }
             cloud.SkipFraction = 0f;
+            cloud.Ahead = true;
             Measured = found.ToString();
             wanted = 0; // back to what the settings ask for
             Measuring = false;

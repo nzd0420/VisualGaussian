@@ -261,7 +261,7 @@ namespace Darkroom
                     () => Settings.Chinese = !Settings.Chinese);
                 bool can = viewer != null && viewer.HasScene && !Headset.Measuring;
                 Add(Settings.Say("Measure the drawing cost", "测量绘制开销"),
-                    Headset.Measuring ? Settings.Say("measuring...", "测量中…") : Settings.Say("15 s, keep still", "15 秒,请保持不动"),
+                    Headset.Measuring ? Settings.Say("measuring...", "测量中…") : Settings.Say("20 s, keep still", "20 秒,请保持不动"),
                     () => FindFirstObjectByType<Headset>()?.Measure(), dim: !can);
                 Add(Settings.Say("Back", "返回"), "", () => Open(Page.Main));
                 panel.Show(Settings.Say("Settings", "设置"), rows, Headset.Measured.Length > 0 ? Headset.Measured

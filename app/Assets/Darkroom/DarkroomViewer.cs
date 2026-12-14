@@ -128,12 +128,14 @@ namespace Darkroom
         void Start()
         {
             if (splatShader == null) splatShader = Shader.Find("Darkroom/Splats");
-            cloud = new SplatCloud(splatShader);
+            cloud = new SplatCloud(splatShader, Resources.Load<ComputeShader>("SplatProject"));
             if (compositeShader == null) compositeShader = Shader.Find("Darkroom/SplatComposite");
             layer = new SplatLayer(compositeShader);
             Camera.onPreRender += DrawGaussians;
             Application.logMessageReceivedThreaded += KeepLog;
             Debug.Log($"[darkroom] started: {SystemInfo.deviceModel}, {Application.version}, {Application.unityVersion}");
+            Debug.Log("[darkroom] where the Gaussians fall is worked out "
+                + (cloud.WorksAhead ? "once a frame, by a compute shader" : "by every corner of every quad (no compute shader here)"));
             (string server, string token) = Pairing.Saved();
 #if UNITY_EDITOR
             // In the editor there is no camera to read a code with: a file beside the

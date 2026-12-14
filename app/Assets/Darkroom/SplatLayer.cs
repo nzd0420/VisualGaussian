@@ -29,6 +29,7 @@ namespace Darkroom
         readonly CommandBuffer commands = new CommandBuffer { name = "Darkroom Gaussians" };
         readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
         readonly Matrix4x4[] views = new Matrix4x4[2], projections = new Matrix4x4[2];
+        readonly Matrix4x4[] gpuProjections = new Matrix4x4[2];
         RenderTexture picture;
 
         /// <summary>One eye's share of the picture, in pixels.</summary>
@@ -65,13 +66,21 @@ namespace Darkroom
                 picture.Create();
             }
             commands.Clear();
+            for (int eye = 0; eye < eyes; eye++)
+            {
+                gpuProjections[eye] = GL.GetGPUProjectionMatrix(eyeProjections[eye], true);
+            }
+            // Where the Gaussians fall is worked out for both eyes first, before turning
+            // to the picture, so that drawing it is not broken off in the middle.
+            bool ahead = cloud.WorksAhead && cloud.Visible;
+            if (ahead) cloud.Project(commands, eyeViews, gpuProjections, eyes, width, height);
             commands.SetRenderTarget(picture);
             commands.ClearRenderTarget(false, true, Color.clear);
             for (int eye = 0; eye < eyes; eye++)
             {
                 commands.SetViewport(new Rect(eye * width, 0, width, height));
-                cloud.Draw(commands, eyeViews[eye], GL.GetGPUProjectionMatrix(eyeProjections[eye], true),
-                    width, height);
+                if (ahead) cloud.DrawProjected(commands, eye, width, height);
+                else cloud.Draw(commands, eyeViews[eye], gpuProjections[eye], width, height);
             }
             RenderTexture before = RenderTexture.active;
             Graphics.ExecuteCommandBuffer(commands);
