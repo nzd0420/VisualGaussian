@@ -373,23 +373,13 @@ demo/                   how the demo footage was made: offline renders, shots, t
   have been run on replays of six kept scans, not with a headset on. A long walk now
   ends with several times the Gaussians in use that it had, and takes longer to train:
   the walk of 25 minutes, at the app's own training, 93 minutes for what took 51, with
-  over a million Gaussians on the way. **The headset cannot draw what they build.** A
-  lobby walked for 15 minutes, 1,126,279 Gaussians at that point of its training, was
+  over a million Gaussians on the way. **The headset does not draw that many smoothly.**
+  A lobby walked for 15 minutes, 1,126,279 Gaussians at that point of its training, was
   put up in the headset (`POST /api/show`) and drew at 13 to 19 frames a second with
-  the picture at half size. It is not the number alone. A place seen in many photos
-  fills with faint Gaussians, half of those drawn under 0.06 opaque where it was 0.10,
-  and a headset pays by the pixel painted: from where the wearer stood each pixel is
-  painted 265 times over, and in the lobby's replay 213 times where the rules of the day
-  before gave 74, for 0.6 dB. Fewer Gaussians is not the way out, and was thrown
-  out the same evening: a training held to fewer (`paint_most`: 54,366 Gaussians,
-  painted 33 times over, 1 dB lower by the photos held out) looked in the headset like
-  separate Gaussians and no scene, and sending the headset only the most opaque ones
-  goes the same way (both are options that are off). Not painting what is hidden behind
-  what is in front would save 21 to 45 percent by this computer's count, where three
-  quarters are needed ([docs/headset-app.md](docs/headset-app.md)). What is left to try
-  is a training that builds the scene out of Gaussians that are more solid and smaller,
-  so that as many of them paint fewer pixels. Until then a long walk's scene is not
-  smooth in the headset. Outdoors little fades,
+  the picture at half size: each pixel is painted 265 times over from where the wearer
+  stood. The scenes are as they should be, and a training with fewer Gaussians, tried in
+  the headset, was not a scene any more; what has to get faster is how the app draws
+  them, and that is not done ([docs/headset-app.md](docs/headset-app.md)). Outdoors little fades,
   and nothing but the photos' allowance stops a scene growing: the replay of the walk
   outdoors went to 996,000 Gaussians and took a third longer, for 0.3 dB.
 - **A slower computer builds a thinner scene.** How many Gaussians a new photo starts

@@ -39,7 +39,7 @@ import gsplat.strategy.ops as gsplat_ops
 from gsplat.rendering import rasterization
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
-from growth import (MomentSplit, Schedule, Shortlist, ViewSampler, borne_out, moment_of, pair_depths, photo_share,
+from growth import (MomentSplit, Schedule, ViewSampler, borne_out, moment_of, pair_depths, photo_share,
                     place_camera, rows_left, seed_points, seeds_now, split_views, transform_scale,
                     unsensed, view_need)
 
@@ -303,17 +303,6 @@ class TrainConfig:
     # are, which is the more for each one the fewer they are. Here each is charged what
     # it would be in a scene of this many, however many there are.
     charge_over: int = 600_000
-    # A headset pays for a scene by the pixel: every Gaussian in view is a quad it
-    # paints, and a Quest 3 paints each pixel of its picture about 70 times over in the
-    # time of a frame, at half size. A place seen in many photos fills with faint
-    # Gaussians: a lobby walked for 15 minutes came to 265 times over, and 13 to 19
-    # frames a second. `paint_most` is how many times over the photos being trained on
-    # may be painted (`painted`): while they are over it, the strategy adds no Gaussians
-    # beside the ones there are. It is off (0) and was tried once: the lobby came to
-    # 54,366 Gaussians painted 33 times over, 1 dB lower by the photos held out, and in
-    # the headset it was no scene any more but Gaussians one by one. Fewer Gaussians is
-    # not the way.
-    paint_most: float = 0.0
     # What a run learns about its photos besides the scene (Fits). `pose_rate`: where
     # each moment's photos were really taken from, a step this large at first, in
     # radians and in metres alike (0: the cameras stay as given). `light_rate`: how
@@ -478,34 +467,11 @@ def inherit_rates(lead: torch.Tensor, before: torch.Tensor, means: torch.Tensor)
 
 
 @torch.no_grad()
-@torch.no_grad()
-def painted(info, opacities, width: int, height: int) -> float:
-    """How many times over a picture is painted by the Gaussians in it, as the headset
-    draws them: each a quad of 2.236 standard deviations either way (Splats.shader),
-    those it does not draw at all (opacity 0.02 or less) left out, and of one that is
-    partly outside the picture only the part inside (by the box around it). `info` is
-    what the rasterizer said of the picture."""
-    radii = info["radii"][0]
-    seen = (radii > 0).all(dim=-1) if radii.dim() == 2 else radii > 0
-    seen &= torch.sigmoid(opacities.detach().flatten()) > 0.02
-    conics = info["conics"][0][seen]  # the inverse of each one's covariance on the screen
-    det = (conics[:, 0] * conics[:, 2] - conics[:, 1] ** 2).clamp_min(1e-12)
-    quads = 20.0 / det.sqrt()  # (2 x 2.236)^2 x the two deviations
-    reach = radii[seen].float()
-    reach = reach if reach.dim() == 2 else reach[:, None].expand(-1, 2)
-    centre = info["means2d"][0][seen]
-    size = torch.tensor([width, height], device=centre.device, dtype=centre.dtype)
-    inside = ((centre + reach).clamp(min=0).minimum(size) - (centre - reach).clamp(min=0).minimum(size)).prod(dim=-1)
-    quads = quads * inside / (4 * reach.prod(dim=-1)).clamp_min(1e-6)
-    return float(quads.sum()) / (width * height)
-
-
-def tidy(strategy, state, splats, optimizers, step: int, info, room: bool = True):
+def tidy(strategy, state, splats, optimizers, step: int, info):
     """The MCMC strategy's turn after a step. Every so often it adds Gaussians beside
-    the ones there are, a twentieth more at a time, up to the room there is (none
-    without `room`). Before it does, the ones that have faded out (opacity 0.005 or
-    less) are taken out of the scene (drop_faded): returns the rows of those left, or
-    None when all are.
+    the ones there are, a twentieth more at a time, up to the room there is. Before it
+    does, the ones that have faded out (opacity 0.005 or less) are taken out of the
+    scene (drop_faded): returns the rows of those left, or None when all are.
 
     The strategy itself would put each faded one beside one that has not faded. One
     put beside another shares that one's opacity with it, so the scene looks the same,
@@ -520,12 +486,8 @@ def tidy(strategy, state, splats, optimizers, step: int, info, room: bool = True
     rows = None
     if step > strategy.refine_start_iter and step % strategy.refine_every == 0:
         rows = drop_faded(splats, optimizers, strategy.min_opacity)
-    cap = strategy.cap_max
-    if not room:
-        strategy.cap_max = len(splats["means"])
     strategy.step_post_backward(params=splats, optimizers=optimizers, state=state,
                                 step=step, info=info, lr=0.0)
-    strategy.cap_max = cap
     return rows
 
 
@@ -924,70 +886,39 @@ class Frame:
     elapsed: float
     centres: list | None = None  # the box positions are sent in (frame_box), if any
     plain: bytes | None = None   # then: the positions as float16, for a viewer that reads no box
-    few: np.ndarray | None = None  # the rows a headset is sent, when it cannot draw them all (sent_few)
 
-    def rows(self, boxed: bool = True, few: bool = False) -> np.ndarray:
+    def rows(self, boxed: bool = True) -> np.ndarray:
         """The Gaussians as [count, 16] bytes: with positions in the box if there is one
-        and the viewer reads it (`boxed`), else as float16. With `few`, only those a
-        headset is sent, in the order of its slots."""
+        and the viewer reads it (`boxed`), else as float16."""
         rows = np.frombuffer(self.data, np.uint8).reshape(-1, 16)
-        if not boxed and self.plain is not None:
-            rows = rows.copy()
-            rows[:, 4:10] = np.frombuffer(self.plain, np.uint8).reshape(-1, 6)
-        if few and self.few is not None:
-            rows = rows[self.few]
+        if boxed or self.plain is None:
+            return rows
+        rows = rows.copy()
+        rows[:, 4:10] = np.frombuffer(self.plain, np.uint8).reshape(-1, 6)
         return rows
 
-    def header(self, boxed: bool = True, few: bool = False) -> dict:
+    def header(self, boxed: bool = True) -> dict:
         """What a viewer is told of this frame, besides its size."""
         told = {"seq": self.seq, "step": self.step, "gaussians": self.count,
                 "psnr": self.psnr, "loss": self.loss, "elapsed": self.elapsed}
-        if few and self.few is not None:
-            told["gaussians"], told["held"] = len(self.few), self.count
         if boxed and self.centres is not None:
             told["centres"] = self.centres
         return told
-
-
-def sent_few(shortlist: Shortlist, splats, most: int, packed: bytes) -> np.ndarray | None:
-    """The rows of the scene a headset is sent, slot by slot (growth.Shortlist), when
-    there are more than the `most` it is to draw; None when it is sent them all.
-    `packed` is the frame (pack_frame): one it has switched off, too faint to draw or
-    outside the frame's box, is sent only when there is a slot to spare.
-
-    What matters is opacity alone. On a lobby of 1,126,279 and a terrace of 817,830,
-    cut to 300,000, the pictures from 17 and 18 cameras came closest to the whole
-    model's that way: 33.8 and 32.1 dB, the worst view 28.5 and 29.7. With opacity times
-    area in the room it was 29.0 dB on the lobby, the worst view 21.1: the large faint
-    ones crowd out the small solid ones that the detail is made of.
-    """
-    count = len(splats["means"])
-    if most <= 0 or count <= most:
-        shortlist.clear()
-        return None
-    drawn = np.frombuffer(packed, np.uint8).reshape(-1, 16)[:, 3] > 0
-    with torch.no_grad():
-        opacity = torch.sigmoid(splats["opacities"].detach().flatten()).cpu().numpy()
-    return shortlist.pick(np.where(drawn, opacity, 0.0), most)
 
 
 class Session:
     """One training run. `Session.current` is what the HTTP handlers talk to."""
 
     def __init__(self, cfg: TrainConfig, loader, run: int = 1, viewers=lambda: 0,
-                 runs_dir: Path | None = None, more_dir: Path | None = None, most=lambda: 0):
+                 runs_dir: Path | None = None, more_dir: Path | None = None):
         self.cfg = cfg
-        self.most = most  # how many Gaussians a headset is sent at the most (0: all)
-        self.shortlist = Shortlist()  # which of them, row for row
-        self.paint = 0.0  # how many times over the photos are painted now (painted)
-        self.kept = None  # a model that is only shown: its Gaussians, to pick from again
         self.runs_dir = runs_dir
         self.more_dir = more_dir  # where photos that arrive during the run are put
         self.incoming: list = []  # those photos, read and waiting for the training thread
         self.total_steps = cfg.max_steps  # grows with the photos
         self.box = None  # the box positions are sent in, for a run that takes more photos
         self.views = {"growing": False, "photos": 0, "added": 0, "held_out": 0,
-                      "seeded": 0, "moved": 0, "dropped": 0, "paint": 0.0, "full": False, "at_cap": False,
+                      "seeded": 0, "moved": 0, "dropped": 0, "full": False, "at_cap": False,
                       "cap": cfg.cap, "sensed": 0}
         self.recorder: Recorder | None = None
         self.recording = ""  # name of the replay file, once the run has finished
@@ -1100,11 +1031,10 @@ class Session:
         if self.views["growing"]:
             self.box = frame_box(splats["means"].detach(), self.box)
         data, count, plain = pack_frame(splats, box=self.box)
-        few = sent_few(self.shortlist, splats, int(self.most()), data)
         elapsed = time.time() - self.started
         with self.cond:
             seq = len(self.history) + 1
-            frame = Frame(seq, step, data, count, psnr, loss, elapsed, self.box, plain, few)
+            frame = Frame(seq, step, data, count, psnr, loss, elapsed, self.box, plain)
             self.history.append({"step": step, "gaussians": count, "psnr": psnr,
                                  "loss": loss, "elapsed": elapsed})
             if live:
@@ -1645,13 +1575,7 @@ class Session:
                 with torch.no_grad():
                     before = shown_loss[i]
                     shown_loss[i] = torch.where(before > 0, 0.7 * before + 0.3 * loss.detach(), loss.detach())
-            room = True
             if mcmc:
-                # How many times over the photos are painted, over the last hundred or so.
-                now = painted(info, splats["opacities"], width, height)
-                self.paint = now if self.paint <= 0 else 0.99 * self.paint + 0.01 * now
-                self.views["paint"] = round(self.paint, 1)
-                room = cfg.paint_most <= 0 or self.paint <= cfg.paint_most
                 # What each Gaussian is charged for its opacity and for its size.
                 loss = loss + 0.01 * torch.sigmoid(splats["opacities"]).sum() / cfg.charge_over
                 loss = loss + 0.01 * torch.exp(splats["scales"]).sum() / (3 * cfg.charge_over)
@@ -1671,10 +1595,9 @@ class Session:
                     # Gaussians that have faded out are taken out and the strategy
                     # adds some; the noise is added here, each Gaussian's by its own
                     # rate at the next step.
-                    rows = tidy(strategy, strategy_state, splats, optimizers, step, info, room)
+                    rows = tidy(strategy, strategy_state, splats, optimizers, step, info)
                     if rows is not None:
                         self.views["dropped"] += len(held) - len(rows)
-                        self.shortlist.moved(rows.cpu().numpy(), len(held))
                         held, self.lead = held[rows], self.lead[rows]
                     means = splats["means"].detach()
                     if len(means) != len(held) or step % strategy.refine_every == 0:
@@ -1686,10 +1609,9 @@ class Session:
                 # some. The noise it would add to positions is added here instead
                 # (shake), by the rate the next step will use.
                 before = len(splats["means"])
-                rows = tidy(strategy, strategy_state, splats, optimizers, step, info, room)
+                rows = tidy(strategy, strategy_state, splats, optimizers, step, info)
                 if rows is not None:
                     self.views["dropped"] += before - len(rows)
-                    self.shortlist.moved(rows.cpu().numpy(), before)
                 with torch.no_grad():
                     shake(splats, means_lr * strategy.noise_lr * cfg.noise
                           * schedule.factor(step + 1), cfg.noise_most)
@@ -1765,10 +1687,6 @@ class App:
         self.acks: dict = {}  # viewer id -> (run, seq) last acknowledged
         self.viewers = 0  # open streams
         self.ack_cond = threading.Condition()
-        # The most Gaussians a headset is sent (sent_few), for trying what a number looks
-        # like in it: 0, as it is unless asked for, sends all. Fewer is not how a scene
-        # is made to draw faster: what is left looks like separate Gaussians.
-        self.headset_most = 0
         self.scene_cache: dict = {}
 
     @property
@@ -1862,10 +1780,8 @@ class App:
         with self.lock:
             self.end()
             self.runs += 1
-            session = Session(cfg, None, self.runs, lambda: self.viewers, self.runs_dir, None,
-                              lambda: self.headset_most)
+            session = Session(cfg, None, self.runs, lambda: self.viewers, self.runs_dir, None)
             session.shown = True
-            session.kept = splats
             session.views["growing"] = bool(cfg.grow)
             session.views["photos"] = int(scene.get("images") or 0)
             session.scene_info = scene
@@ -1873,8 +1789,7 @@ class App:
                 session.box = frame_box(splats["means"], None)
             packed, count, plain = pack_frame(splats, box=session.box)
             step, psnr, loss = int(header.get("step") or 0), float(header.get("psnr") or 0.0), float(header.get("loss") or 0.0)
-            session.frame = Frame(1, step, packed, count, psnr, loss, 0.0, session.box, plain,
-                                  sent_few(session.shortlist, splats, self.headset_most, packed))
+            session.frame = Frame(1, step, packed, count, psnr, loss, 0.0, session.box, plain)
             session.history = [{"step": step, "gaussians": count, "psnr": psnr, "loss": loss, "elapsed": 0.0}]
             session.step, session.total_steps, session.count, session.loss = step, step, count, loss
             session.final = {"psnr": psnr, "views": 0, "shown": True}
@@ -1882,21 +1797,6 @@ class App:
             session.state = "done"
             self.session = session
             return session
-
-    def allow(self, most: int) -> int:
-        """Set the most Gaussians a headset is sent (0: all of them). A run takes it up
-        at its next frame; a model that is only shown is picked from again at once."""
-        with self.lock:
-            self.headset_most = max(0, int(most))
-            session = self.session
-            if session is not None and session.shown and session.frame is not None:
-                old = session.frame
-                with session.cond:
-                    session.frame = Frame(old.seq + 1, old.step, old.data, old.count, old.psnr, old.loss,
-                                          old.elapsed, old.centres, old.plain,
-                                          sent_few(session.shortlist, session.kept, self.headset_most, old.data))
-                    session.cond.notify_all()
-            return self.headset_most
 
     def start(self, options: dict) -> Session:
         with self.lock:
@@ -1910,8 +1810,7 @@ class App:
                 raise KeyError(f"Unknown scene {cfg.scene!r}; have {list(scenes)}")
             self.runs += 1
             self.session = Session(cfg, self._load, self.runs, lambda: self.viewers,
-                                   self.runs_dir, Path(scenes[cfg.scene]) / "more",
-                                   lambda: self.headset_most)
+                                   self.runs_dir, Path(scenes[cfg.scene]) / "more")
             self.session.at_end = self.keep
             self.session.thread.start()
             return self.session
@@ -1962,7 +1861,6 @@ def make_handler(app: App):
             if url.path == "/api/status":
                 payload = session.status() if session else {"state": "idle"}
                 payload["scenes"] = list(app.scenes)
-                payload["headset_most"] = app.headset_most
                 return self._json(payload)
             if url.path == "/api/runs":  # what the last runs came to, kept when they ended
                 return self._json(app.summaries())
@@ -2060,11 +1958,9 @@ def make_handler(app: App):
                         self._heartbeat(run)
                         continue
                     seq = frame.seq
-                    # A headset (it reads the box, and is no onlooker) is sent what it can draw.
-                    few = boxed and not onlooker
-                    current = frame.rows(boxed, few)
+                    current = frame.rows(boxed)
                     payload = delta_payload(current, base)
-                    header = {"run": run, **frame.header(boxed, few),
+                    header = {"run": run, **frame.header(boxed),
                               "reset": len(base) == 0, "bytes": len(payload)}
                     base = current
                     self.wfile.write(message(header, payload))
@@ -2123,8 +2019,6 @@ def make_handler(app: App):
                     return self._json({"ok": True, "run": session.run, "step": session.step,
                                        "gaussians": session.count, "scene": session.cfg.scene})
                 options = json.loads(raw) if raw else {}
-                if url.path == "/api/budget":  # the most Gaussians a headset is sent
-                    return self._json({"ok": True, "most": app.allow(options.get("most", 0))})
                 if url.path == "/api/start":
                     session = app.start(options)
                     return self._json({"ok": True, "run": session.run,
@@ -2173,14 +2067,11 @@ def main():
     parser.add_argument("--runs", default="runs", help="directory for replay files")
     parser.add_argument("--scenes-dir", default="",
                         help="directory of COLMAP workspaces, re-read on every request")
-    parser.add_argument("--headset-most", type=int, default=0,
-                        help="the most Gaussians a headset is sent at once (0, the default: all of them)")
     args = parser.parse_args()
     scenes = dict(item.split("=", 1) for item in args.scene)
     if not scenes and not args.scenes_dir:
         parser.error("give at least one --scene NAME=DIR, or --scenes-dir")
     app = App(scenes, args.gsplat_examples, args.static, args.runs, args.scenes_dir)
-    app.headset_most = max(0, args.headset_most)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
     server.daemon_threads = True
     print(f"Serving on http://{args.host}:{args.port}  scenes: {list(app.scenes)}", flush=True)
