@@ -249,7 +249,6 @@ namespace Darkroom
             // have got to since it was scanned (Room). The table top is put where asked.
             cloud.ToWorld = table ? TableToWorld() : Room.ToWorld * roomToWorld;
             Transform eye = Eye;
-            cloud.Floor = Headset.Floor;
             cloud.Sort(eye.position, eye.rotation, Seen(Camera.main));
             // The Gaussians go on a picture of their own (SplatLayer). The camera is told
             // now to lay it over its own; it is filled in just before the camera renders.

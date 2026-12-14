@@ -114,8 +114,7 @@ namespace Darkroom
                         + $"sort {cloud.SortMs:F1} ms   upload {cloud.UploadMs:F1} ms")
                     + " | " + (shown != null ? $"step {shown.step}   " : "waiting for the server   ")
                     + state + (error.Length > 0 ? "   " + error : "") + "   |   " + showing + scan
-                    + $" | eye {EyeSize(display)}, Gaussians at {Headset.RenderPercent}%"
-                    + (Headset.Floor > 0 ? $", none of opacity {Headset.Floor / 255f:F2} or less" : ""));
+                    + $" | eye {EyeSize(display)}, Gaussians at {Headset.RenderPercent}%");
             }
             since = 0f;
             frames = 0;
@@ -262,11 +261,6 @@ namespace Darkroom
                 rows.Add(Panel.Row.Text($"{fps:F0} / {refresh:F0} fps", $"GPU {gpuMs:F1} ms", dim: true));
                 rows.Add(Panel.Row.Text(Settings.Say("Gaussians drawn at", "高斯绘制大小"),
                     $"{Headset.RenderPercent}% / {Settings.RenderPercent}%", dim: true));
-                if (Headset.Floor > 0)
-                {
-                    rows.Add(Panel.Row.Text(Settings.Say("Faintest left out", "未绘制最淡的"),
-                        Settings.Say($"opacity {Headset.Floor / 255f:F2} or less", $"不透明度 {Headset.Floor / 255f:F2} 以下"), dim: true));
-                }
                 SplatCloud cloud = viewer != null ? viewer.Cloud : null;
                 if (cloud != null && cloud.Count > 0)
                 {

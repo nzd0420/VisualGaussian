@@ -380,15 +380,16 @@ demo/                   how the demo footage was made: offline renders, shots, t
   fills with faint Gaussians, half of those drawn under 0.06 opaque where it was 0.10,
   and a headset pays by the pixel painted: from where the wearer stood each pixel is
   painted 265 times over, and in the lobby's replay 213 times where the rules of the day
-  before gave 74, for 0.6 dB. Two things now keep the frame rate at the cost of the
-  picture, and neither has been in a headset yet: the server sends a headset the
-  300,000 most opaque Gaussians of a scene, and the app leaves out the faintest in view
-  when the smallest picture is still too much ([docs/headset-app.md](docs/headset-app.md)).
-  The cause is in the training, and a limit there is being tried (`paint_most`, off
-  unless asked for): the strategy adds no Gaussians beside the ones there are while the
-  photos are painted more than so many times over. On the lobby's replay, at a tight
-  setting, that came to 54,366 Gaussians painted 33 times over and 25.36 dB, against
-  26.42 dB without it and 25.85 the day before. Outdoors little fades,
+  before gave 74, for 0.6 dB. Fewer Gaussians is not the way out, and was thrown
+  out the same evening: a training held to fewer (`paint_most`: 54,366 Gaussians,
+  painted 33 times over, 1 dB lower by the photos held out) looked in the headset like
+  separate Gaussians and no scene, and sending the headset only the most opaque ones
+  goes the same way (both are options that are off). Not painting what is hidden behind
+  what is in front would save 21 to 45 percent by this computer's count, where three
+  quarters are needed ([docs/headset-app.md](docs/headset-app.md)). What is left to try
+  is a training that builds the scene out of Gaussians that are more solid and smaller,
+  so that as many of them paint fewer pixels. Until then a long walk's scene is not
+  smooth in the headset. Outdoors little fades,
   and nothing but the photos' allowance stops a scene growing: the replay of the walk
   outdoors went to 996,000 Gaussians and took a third longer, for 0.3 dB.
 - **A slower computer builds a thinner scene.** How many Gaussians a new photo starts

@@ -305,11 +305,14 @@ class TrainConfig:
     charge_over: int = 600_000
     # A headset pays for a scene by the pixel: every Gaussian in view is a quad it
     # paints, and a Quest 3 paints each pixel of its picture about 70 times over in the
-    # time of a frame, at half size. `paint_most` is how many times over the photos
-    # being trained on may be painted (`painted`): while they are over it, the strategy
-    # adds no Gaussians beside the ones there are. New places still get theirs. 0: no
-    # such limit, and a place seen in many photos fills with faint Gaussians (a lobby
-    # walked for 15 minutes came to 265 times over, and 13 to 19 frames a second).
+    # time of a frame, at half size. A place seen in many photos fills with faint
+    # Gaussians: a lobby walked for 15 minutes came to 265 times over, and 13 to 19
+    # frames a second. `paint_most` is how many times over the photos being trained on
+    # may be painted (`painted`): while they are over it, the strategy adds no Gaussians
+    # beside the ones there are. It is off (0) and was tried once: the lobby came to
+    # 54,366 Gaussians painted 33 times over, 1 dB lower by the photos held out, and in
+    # the headset it was no scene any more but Gaussians one by one. Fewer Gaussians is
+    # not the way.
     paint_most: float = 0.0
     # What a run learns about its photos besides the scene (Fits). `pose_rate`: where
     # each moment's photos were really taken from, a step this large at first, in
@@ -1762,8 +1765,10 @@ class App:
         self.acks: dict = {}  # viewer id -> (run, seq) last acknowledged
         self.viewers = 0  # open streams
         self.ack_cond = threading.Condition()
-        # The most Gaussians a headset is sent (sent_few); viewers on a computer get all.
-        self.headset_most = 300_000
+        # The most Gaussians a headset is sent (sent_few), for trying what a number looks
+        # like in it: 0, as it is unless asked for, sends all. Fewer is not how a scene
+        # is made to draw faster: what is left looks like separate Gaussians.
+        self.headset_most = 0
         self.scene_cache: dict = {}
 
     @property
@@ -2168,8 +2173,8 @@ def main():
     parser.add_argument("--runs", default="runs", help="directory for replay files")
     parser.add_argument("--scenes-dir", default="",
                         help="directory of COLMAP workspaces, re-read on every request")
-    parser.add_argument("--headset-most", type=int, default=300_000,
-                        help="the most Gaussians a headset is sent at once (0: all of them)")
+    parser.add_argument("--headset-most", type=int, default=0,
+                        help="the most Gaussians a headset is sent at once (0, the default: all of them)")
     args = parser.parse_args()
     scenes = dict(item.split("=", 1) for item in args.scene)
     if not scenes and not args.scenes_dir:

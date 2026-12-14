@@ -464,9 +464,10 @@ def rows_left(alive: np.ndarray) -> np.ndarray | None:
 class Shortlist:
     """Which Gaussians a viewer is sent, when it cannot draw all a scene has.
 
-    A scene trains to as many Gaussians as it uses, and a long walk uses a million. A
-    headset draws a few hundred thousand, so it is sent the `most` that matter most
-    (the caller says how much each one matters) and the rest stay with the training.
+    For trying what a number of Gaussians looks like in a headset: it is sent the `most`
+    that matter most (the caller says how much each one matters) and the rest stay with
+    the training. It is not used unless asked for: a scene cut down this way draws
+    faster and looks worse, down to separate Gaussians.
 
     Frames go out as differences, row for row, so each Gaussian sent keeps a row of
     its own there (a slot) from one frame to the next. It keeps the slot until it

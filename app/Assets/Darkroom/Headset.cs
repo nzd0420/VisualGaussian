@@ -24,14 +24,6 @@ namespace Darkroom
     /// (SplatLayer.cs): the panels are drawn on the eye's full-size picture whatever the
     /// fraction, because small text is what a smaller picture spoils first.
     ///
-    /// When the smallest picture is still too much to paint, the faintest Gaussians in
-    /// view are left out, a step at a time, and come back first when there is time to
-    /// spare. A scene can ask for several times what the headset paints in a frame: a
-    /// lobby of 1,126,279 Gaussians, each pixel painted 265 times over, came to 13 to 19
-    /// frames a second at half size. Of the ways tried of choosing what to leave out for
-    /// the same saving (the faintest; the faint and small on the screen first; the faint
-    /// and large first), the faintest left the picture closest to the whole one.
-    ///
     /// The headset's boundary is asked to stay hidden. The app is passthrough from start to
     /// end and is for walking round a room, so the grid that a game needs only gets in the
     /// way. The headset grants this only while passthrough is being shown, and may take it
@@ -42,10 +34,6 @@ namespace Darkroom
         // Percent of full size. Below half the reconstruction is plainly soft.
         static readonly int[] Ladder = { 50, 60, 70, 85, 100 };
 
-        // Opacity, in 255ths, that is left out when the smallest picture is too much:
-        // each step half as much again as the one before.
-        static readonly byte[] Floors = { 0, 8, 12, 18, 27, 40, 60 };
-
         const float SlowAfter = 1.2f;   // seconds of late frames before stepping down
         const float SpareAfter = 5f;    // seconds of spare GPU time before stepping up
         const float RetryAfter = 30f;   // after a step up had to be undone, before trying it again
@@ -55,15 +43,11 @@ namespace Darkroom
         readonly FrameTiming[] timings = new FrameTiming[1];
         bool floored;
         int wanted;         // the settings' figure the current choice was made under
-        int faint;          // which of Floors is in force
         float slowFor, spareFor, frame = 1f / 72f, heldUntil, settleUntil, boundaryAt;
         int boundarySaid = int.MinValue;
 
         /// <summary>What the Gaussians are being drawn at now, in percent of the eye's full size.</summary>
         public static int RenderPercent { get; private set; }
-
-        /// <summary>Gaussians no more opaque than this, in 255ths, are not being drawn (0: all are).</summary>
-        public static byte Floor { get; private set; }
 
         /// <summary>A measurement is running: the picture size is being stepped through.</summary>
         public static bool Measuring { get; private set; }
@@ -89,7 +73,6 @@ namespace Darkroom
             SplatCloud cloud = viewer != null ? viewer.Cloud : null;
             if (cloud == null || cloud.Drawn == 0) yield break;
             Measuring = true;
-            Leave(0, "measuring");
             var found = new StringBuilder();
             int inView = cloud.Drawn;
             foreach (var (percent, skip) in new[] { (50, 0f), (70, 0f), (100, 0f), (70, 0.5f) })
@@ -201,49 +184,25 @@ namespace Darkroom
 
             int at = System.Array.IndexOf(Ladder, RenderPercent);
             if (at < 0) at = System.Array.IndexOf(Ladder, 70);
-            if (slowFor > SlowAfter && (at > 0 || faint < Floors.Length - 1))
+            if (slowFor > SlowAfter && at > 0)
             {
                 // If this undoes a recent step up, do not try that again for a while.
                 heldUntil = Time.unscaledTime + RetryAfter;
-                string why = $"frames at {frame * 1000f:F0} ms, GPU {gpu * 1000f:F0} ms";
-                // A smaller picture first; at the smallest, fewer Gaussians.
-                if (at > 0) Apply(Ladder[at - 1], why);
-                else Leave(faint + 1, why);
+                Apply(Ladder[at - 1], $"frames at {frame * 1000f:F0} ms, GPU {gpu * 1000f:F0} ms");
             }
-            else if (spareFor > SpareAfter && Time.unscaledTime > heldUntil)
+            else if (spareFor > SpareAfter && at < Ladder.Length - 1 && Ladder[at + 1] <= wanted
+                     && Time.unscaledTime > heldUntil)
             {
-                // Back the way it came: all the Gaussians first, then a larger picture.
-                if (faint > 0) Leave(faint - 1, $"GPU only {gpu * 1000f:F0} ms");
-                else if (at < Ladder.Length - 1 && Ladder[at + 1] <= wanted)
-                {
-                    Apply(Ladder[at + 1], $"GPU only {gpu * 1000f:F0} ms");
-                }
+                Apply(Ladder[at + 1], $"GPU only {gpu * 1000f:F0} ms");
             }
         }
 
         void Apply(int percent, string why)
         {
             RenderPercent = percent;
-            if (why == "as set") // a new start
-            {
-                faint = 0;
-                Floor = 0;
-            }
             slowFor = spareFor = 0f;
             settleUntil = Time.unscaledTime + 1f;
             Debug.Log($"[darkroom] Gaussians at {percent}% of the eye's size ({why}; settings allow {wanted}%)");
-        }
-
-        void Leave(int step, string why)
-        {
-            if (step == faint) return;
-            faint = step;
-            Floor = Floors[step];
-            slowFor = spareFor = 0f;
-            settleUntil = Time.unscaledTime + 1f;
-            Debug.Log(step > 0
-                ? $"[darkroom] Gaussians of opacity {Floor / 255f:F2} or less are left out ({why}; drawn at {RenderPercent}%)"
-                : $"[darkroom] every Gaussian is drawn again ({why})");
         }
     }
 }
