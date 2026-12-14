@@ -102,6 +102,29 @@ namespace Darkroom.EditorTools
                 }
                 Color32[] before = Draw(cloud, target, eyeViews, projections, width, height, ahead: false);
                 Color32[] after = Draw(cloud, target, eyeViews, projections, width, height, ahead: true);
+                // Two ways of sparing the GPU that are to leave the picture as it is: quads
+                // wholly off an eye's picture not handed over, and a triangle for a quad.
+                cloud.Tight = true;
+                Color32[] tight = Draw(cloud, target, eyeViews, projections, width, height, ahead: true);
+                cloud.Tight = false;
+                cloud.OneTriangle = true;
+                Color32[] triangle = Draw(cloud, target, eyeViews, projections, width, height, ahead: true);
+                cloud.OneTriangle = false;
+                int tightDiffer = 0, triangleDiffer = 0, triangleMost = 0;
+                for (int i = 0; i < after.Length; i++)
+                {
+                    if (after[i].r != tight[i].r || after[i].g != tight[i].g || after[i].b != tight[i].b || after[i].a != tight[i].a) tightDiffer++;
+                    int t = Mathf.Max(Mathf.Max(Mathf.Abs(after[i].r - triangle[i].r), Mathf.Abs(after[i].g - triangle[i].g)),
+                        Mathf.Max(Mathf.Abs(after[i].b - triangle[i].b), Mathf.Abs(after[i].a - triangle[i].a)));
+                    if (t > 0) triangleDiffer++;
+                    triangleMost = Mathf.Max(triangleMost, t);
+                }
+                // Across a triangle the shader's own numbers come out a hair different than
+                // across a quad, and some pixels round the other way: a few in a hundred, by
+                // a level or two.
+                if (tightDiffer > 0 || triangleDiffer * 10 > after.Length || triangleMost > 24) failed = true;
+                Debug.Log($"[check] view {k}: off the picture left out, {tightDiffer} pixels differ; one triangle each,"
+                    + $" {triangleDiffer} differ (by {triangleMost} levels at the most)");
                 int differing = 0, most = 0, covered = 0;
                 for (int i = 0; i < before.Length; i++)
                 {

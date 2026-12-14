@@ -190,11 +190,21 @@ Shader "Darkroom/Splats"
             // Eight words for each place in the order and eye: see SplatProject.compute.
             StructuredBuffer<uint> _Projected;
             int _Eye;
+            // For measuring what the GPU's time goes on (Headset.Measure): as it is drawn
+            // when they are 0, 0, 2.236 and 0.
+            int _SplatShape;     // 1: every quad shrunk to a point; 2: every quad thrown away
+            int _SplatTriangle;  // 1: one triangle round each Gaussian in place of a quad
+            float _SplatCut;     // how many standard deviations out a Gaussian is drawn
+            float _SplatPlain;   // 1: every pixel of a quad painted alike (not the picture)
 
             static const float MaxStdDev = 2.2360679;
             static const float MinAlpha = 0.5 / 255.0;
             static const float2 Corners[4] = {
                 float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1)
+            };
+            // The triangle a circle of radius 1 just fits in.
+            static const float2 Triangle[3] = {
+                float2(0, 2), float2(-1.7320508, -1), float2(1.7320508, -1)
             };
 
             struct appdata
@@ -215,17 +225,20 @@ Shader "Darkroom/Splats"
                 v2f o;
                 UNITY_INITIALIZE_OUTPUT(v2f, o);
                 o.pos = float4(0, 0, 2, 1); // outside the clip volume: nothing is drawn
+                if (_SplatShape == 2) return o;
 
                 uint at = (v.instanceID * 2 + _Eye) * 8;
                 float alpha = asfloat(_Projected[at]);
                 if (alpha < 0.0) return o;
 
-                float2 corner = Corners[v.vertexID];
+                float2 corner = _SplatTriangle != 0 ? Triangle[v.vertexID] : Corners[v.vertexID];
                 float2 middle = float2(asfloat(_Projected[at + 2]), asfloat(_Projected[at + 3]));
                 float2 first = float2(asfloat(_Projected[at + 4]), asfloat(_Projected[at + 5]));
                 float2 second = float2(asfloat(_Projected[at + 6]), asfloat(_Projected[at + 7]));
-                o.pos = float4(middle + corner.x * first + corner.y * second, 0.5, 1.0);
-                o.uv = corner * MaxStdDev;
+                // The axes are for 2.236 standard deviations: times 1 as it is drawn.
+                float reach = _SplatShape == 1 ? 0.0 : _SplatCut / MaxStdDev;
+                o.pos = float4(middle + (corner.x * first + corner.y * second) * reach, 0.5, 1.0);
+                o.uv = corner * _SplatCut;
 
                 uint packed = _Projected[at + 1];
                 float3 rgb = float3(packed & 0xff, (packed >> 8) & 0xff, (packed >> 16) & 0xff) / 255.0;
@@ -238,8 +251,9 @@ Shader "Darkroom/Splats"
 
             fixed4 frag(v2f i) : SV_Target
             {
+                if (_SplatPlain > 0.5) return float4(i.rgba.rgb, 1.0) * (i.rgba.a * 0.3);
                 float z2 = dot(i.uv, i.uv);
-                if (z2 > MaxStdDev * MaxStdDev) discard;
+                if (z2 > _SplatCut * _SplatCut) discard;
                 float alpha = i.rgba.a * exp(-0.5 * z2);
                 if (alpha < MinAlpha) discard;
                 return float4(i.rgba.rgb * alpha, alpha);

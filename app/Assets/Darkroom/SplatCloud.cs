@@ -43,6 +43,14 @@ namespace Darkroom
         static readonly int CountId = Shader.PropertyToID("_Count");
         static readonly int EyesId = Shader.PropertyToID("_Eyes");
         static readonly int EyeId = Shader.PropertyToID("_Eye");
+        static readonly int TightId = Shader.PropertyToID("_Tight");
+        static readonly int ShapeId = Shader.PropertyToID("_SplatShape");
+        static readonly int TriangleId = Shader.PropertyToID("_SplatTriangle");
+        static readonly int CutId = Shader.PropertyToID("_SplatCut");
+        static readonly int PlainId = Shader.PropertyToID("_SplatPlain");
+
+        /// <summary>How many standard deviations out a Gaussian is drawn.</summary>
+        public const float WholeCut = 2.2360679f;
         const int ProjectedWords = 8; // for each place in the order and eye: see SplatProject.compute
 
         readonly Material material;
@@ -95,6 +103,28 @@ namespace Darkroom
         /// <summary>The Gaussians' places are worked out ahead: call Project, then
         /// DrawProjected for each eye. Otherwise Draw for each eye.</summary>
         public bool WorksAhead => Ahead && projector != null;
+
+        // What follows is for measuring what the GPU's time goes on (Headset.Measure), and
+        // for nothing else: all but Tight and OneTriangle spoil the picture.
+
+        /// <summary>1: every quad shrunk to a point, so that nothing is painted and what
+        /// is left is the handling of the quads. 2: every quad thrown away at once.</summary>
+        public int Shape;
+
+        /// <summary>One triangle round each Gaussian in place of a quad: half the
+        /// triangles, and a third more of the picture gone over for the same pixels.</summary>
+        public bool OneTriangle;
+
+        /// <summary>How many standard deviations out a Gaussian is drawn.</summary>
+        public float Cut = WholeCut;
+
+        /// <summary>Every pixel of a quad painted alike: what the shader's own work on a
+        /// pixel costs is then gone, and what is left is the painting.</summary>
+        public bool Plain;
+
+        /// <summary>A Gaussian whose quad is wholly off an eye's picture is not handed to
+        /// the GPU for that eye. The picture is the same.</summary>
+        public bool Tight;
 
         /// <summary>Leave out this fraction of the Gaussians, the farthest first. Only for
         /// measuring what they cost: the picture is wrong with anything but 0.</summary>
@@ -295,6 +325,7 @@ namespace Darkroom
             commands.SetComputeIntParam(projector, FirstId, Skipped);
             commands.SetComputeIntParam(projector, CountId, count);
             commands.SetComputeIntParam(projector, EyesId, eyes);
+            commands.SetComputeIntParam(projector, TightId, Tight ? 1 : 0);
             commands.DispatchCompute(projector, projectKernel, (count + 63) / 64, 1, 1);
         }
 
@@ -305,8 +336,20 @@ namespace Darkroom
             if (!Visible || projectedBuffer == null) return;
             properties.SetBuffer(ProjectedId, projectedBuffer);
             commands.SetGlobalInt(EyeId, eye);
-            commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 1,
-                MeshTopology.Triangles, 6, Drawn - Skipped, properties);
+            commands.SetGlobalInt(ShapeId, Shape);
+            commands.SetGlobalInt(TriangleId, OneTriangle ? 1 : 0);
+            commands.SetGlobalFloat(CutId, Cut);
+            commands.SetGlobalFloat(PlainId, Plain ? 1f : 0f);
+            if (OneTriangle)
+            {
+                commands.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3,
+                    Drawn - Skipped, properties);
+            }
+            else
+            {
+                commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 1,
+                    MeshTopology.Triangles, 6, Drawn - Skipped, properties);
+            }
         }
 
         public void Dispose()

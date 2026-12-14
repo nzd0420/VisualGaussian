@@ -34,6 +34,7 @@ float _Opacity;
 int _First;
 int _Count;
 int _Eyes;
+int _Tight; // 1: one whose quad is wholly off this eye's picture is not drawn (for measuring)
 
 static const float MaxStdDev = 2.2360679;
 static const float MinAlpha = 0.5 / 255.0;
@@ -113,6 +114,13 @@ void project(uint w0, float3 center, float3 scales, float4 q, int eye, uint at)
     float2 toPicture = 2.0 / size;
     float2 middle = clipCenter.xy / clipCenter.w;
     float2 first = toPicture * (axis1 * radius1), second = toPicture * (axis2 * radius2);
+    if (_Tight != 0)
+    {
+        // The quad reaches this far each way from its centre: off the picture, it paints
+        // nothing, and the GPU need not be handed it.
+        float2 reach = abs(first) + abs(second);
+        if (abs(middle.x) - reach.x > 1.0 || abs(middle.y) - reach.y > 1.0) return;
+    }
     _Projected[at] = asuint(alpha * _Opacity);
     _Projected[at + 1] = w0 & 0xffffff;
     _Projected[at + 2] = asuint(middle.x);

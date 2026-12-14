@@ -69,6 +69,51 @@ namespace Darkroom
             if (!Measuring) StartCoroutine(MeasureNow());
         }
 
+        /// <summary>One thing to draw and time: a size, and how it is drawn.</summary>
+        struct Trial
+        {
+            public string name;
+            public int percent;
+            public float skip;
+            public bool ahead, tight, triangle, plain;
+            public int shape;
+            public float cut;
+
+            public Trial(string name, int percent, float skip = 0f, bool ahead = true, bool tight = false,
+                bool triangle = false, bool plain = false, int shape = 0, float cut = SplatCloud.WholeCut)
+            {
+                this.name = name;
+                this.percent = percent;
+                this.skip = skip;
+                this.ahead = ahead;
+                this.tight = tight;
+                this.triangle = triangle;
+                this.plain = plain;
+                this.shape = shape;
+                this.cut = cut;
+            }
+        }
+
+        // The scene as it is drawn at two sizes (what filling pixels costs), then at half
+        // size one thing changed at a time: what handling the quads costs with nothing
+        // painted, and what each way of sparing the GPU saves.
+        static readonly Trial[] Trials =
+        {
+            new Trial("as it is drawn", 50),
+            new Trial("as it is drawn", 100),
+            new Trial("each corner on its own", 50, ahead: false),
+            new Trial("half the Gaussians", 50, skip: 0.5f),
+            new Trial("quads shrunk to points", 50, shape: 1),
+            new Trial("quads thrown away", 50, shape: 2),
+            new Trial("quads off the picture left out", 50, tight: true),
+            new Trial("one triangle each", 50, triangle: true),
+            new Trial("one triangle each", 100, triangle: true),
+            new Trial("drawn 2 deviations out", 50, cut: 2f),
+            new Trial("drawn 1.8 deviations out", 50, cut: 1.8f),
+            new Trial("every pixel alike", 50, plain: true),
+            new Trial("one triangle, off the picture left out, 2 deviations", 50, tight: true, triangle: true, cut: 2f),
+        };
+
         IEnumerator MeasureNow()
         {
             var viewer = FindFirstObjectByType<DarkroomViewer>();
@@ -78,17 +123,22 @@ namespace Darkroom
             var found = new StringBuilder();
             int inView = cloud.Drawn;
             bool couldAhead = cloud.WorksAhead;
-            foreach (var (percent, skip, ahead) in new[]
-                { (50, 0f, true), (70, 0f, true), (100, 0f, true), (70, 0.5f, true), (70, 0f, false) })
+            foreach (Trial trial in Trials)
             {
-                if (!ahead && !couldAhead) continue; // it is drawn that way already
-                RenderPercent = percent;
-                cloud.SkipFraction = skip;
-                cloud.Ahead = ahead;
-                yield return new WaitForSecondsRealtime(1.5f); // the new size settles
+                if (!couldAhead && (!trial.ahead || trial.tight || trial.triangle || trial.plain
+                    || trial.shape != 0 || trial.cut != SplatCloud.WholeCut)) continue;
+                RenderPercent = trial.percent;
+                cloud.SkipFraction = trial.skip;
+                cloud.Ahead = trial.ahead;
+                cloud.Tight = trial.tight;
+                cloud.OneTriangle = trial.triangle;
+                cloud.Plain = trial.plain;
+                cloud.Shape = trial.shape;
+                cloud.Cut = trial.cut;
+                yield return new WaitForSecondsRealtime(1.2f); // the change settles
                 float gpu = 0f, frames = 0f, began = Time.unscaledTime;
                 int samples = 0;
-                while (Time.unscaledTime - began < 2.5f)
+                while (Time.unscaledTime - began < 2.2f)
                 {
                     FrameTimingManager.CaptureFrameTimings();
                     if (FrameTimingManager.GetLatestTimings(1, timings) > 0 && timings[0].gpuFrameTime < 1000.0)
@@ -99,14 +149,16 @@ namespace Darkroom
                     frames++;
                     yield return null;
                 }
-                string line = $"{percent}%{(skip > 0f ? ", half the Gaussians" : "")}"
-                    + $"{(ahead ? "" : ", each corner on its own")}: "
-                    + $"GPU {gpu / Mathf.Max(samples, 1):F1} ms, {frames / 2.5f:F0} fps";
+                string line = $"{trial.percent}%, {trial.name}: "
+                    + $"GPU {gpu / Mathf.Max(samples, 1):F1} ms, {frames / 2.2f:F0} fps";
                 found.Append(found.Length > 0 ? "\n" : "").Append(line);
                 Debug.Log($"[darkroom] measured with {inView:N0} Gaussians in view: {line}");
             }
             cloud.SkipFraction = 0f;
             cloud.Ahead = true;
+            cloud.Tight = cloud.OneTriangle = cloud.Plain = false;
+            cloud.Shape = 0;
+            cloud.Cut = SplatCloud.WholeCut;
             Measured = found.ToString();
             wanted = 0; // back to what the settings ask for
             Measuring = false;
