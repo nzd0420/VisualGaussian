@@ -762,6 +762,60 @@ def pack_frame(splats, min_alpha: float = 0.02, box: list | None = None) -> tupl
     return packed.cpu().numpy().tobytes(), int(packed.shape[0]), plain
 
 
+@torch.no_grad()
+def unpack_frame(rows: np.ndarray) -> dict:
+    """Gaussians from their 16 bytes each, as pack_frame wrote them with positions as
+    float16: the parameters a run holds them by (logarithms of sizes, logit of opacity,
+    colour as the first spherical harmonic), as exact as 16 bytes are. One that was
+    sent switched off (opacity 0) comes back as faint as can be, and is sent so again."""
+    rows = torch.from_numpy(np.ascontiguousarray(rows)).to(DEVICE)
+    colour = rows[:, 0:3].float() / 255.0
+    # A quarter of a step over what the byte says: the faintest that is sent at all is
+    # just over the opacity under which pack_frame sends none, and must stay over it.
+    opacity = ((rows[:, 3].float() + 0.25) / 255.0).clamp(max=1.0 - 1e-4)
+    opacity = torch.where(rows[:, 3] == 0, torch.full_like(opacity, 1e-4), opacity)
+    means = torch.from_numpy(np.ascontiguousarray(rows[:, 4:10].cpu().numpy()).view("<f2").astype(np.float32)).to(DEVICE)
+    scales = (rows[:, 12:15].float() - 1.0) * (21.0 / 254.0) - 12.0
+    scales = torch.where(rows[:, 12:15] == 0, torch.full_like(scales, -12.0), scales)
+    p = rows[:, 10:12].float() / 255.0 * 2.0 - 1.0
+    z = 1.0 - p.abs().sum(dim=-1)
+    fold = (-z).clamp_min(0.0)
+    xy = p + torch.where(p >= 0, -fold[:, None], fold[:, None])
+    axis = F.normalize(torch.cat([xy, z[:, None]], dim=-1), dim=-1)
+    half = rows[:, 15].float() * (math.pi / 255.0) / 2.0
+    quats = torch.cat([torch.cos(half)[:, None], axis * torch.sin(half)[:, None]], dim=-1)
+    return {"means": means, "scales": scales, "quats": quats, "opacities": torch.logit(opacity),
+            "sh0": ((colour - 0.5) / SH_C0)[:, None, :], "shN": torch.zeros((len(rows), 0, 3), device=DEVICE)}
+
+
+def last_recorded(data: bytes):
+    """A recording's introduction (the scene and the settings of its run) and its last
+    frame: the frame's header and its Gaussians as [count, 16] bytes. A recording is the
+    messages a viewer was sent (Recorder), each frame the change from the one before."""
+    intro, header, rows, at = None, None, np.zeros((0, 16), np.uint8), 0
+    while at + 8 <= len(data):
+        if data[at:at + 4] != b"LSPL":
+            raise ValueError("not a recording")
+        size = int.from_bytes(data[at + 4:at + 8], "little")
+        told = json.loads(data[at + 8:at + 8 + size])
+        at += 8 + size
+        body = int(told.get("bytes") or 0)
+        payload, at = data[at:at + body], at + body
+        if told.get("type") == "intro":
+            intro = told
+        elif payload:
+            count = int(told["gaussians"])
+            planes = np.frombuffer(zlib.decompress(payload), np.uint8).reshape(16, count).T
+            before = np.zeros((count, 16), np.uint8)
+            if not told.get("reset"):
+                shared = min(count, len(rows))
+                before[:shared] = rows[:shared]
+            rows, header = (before + planes).astype(np.uint8), told
+    if intro is None or header is None:
+        raise ValueError("a recording with no frame in it")
+    return intro, header, rows
+
+
 def message(header: dict, payload: bytes = b"") -> bytes:
     """One stream message: `LSPL`, a u32 header length, a JSON header, then the payload."""
     head = json.dumps(header).encode()
@@ -884,6 +938,7 @@ class Session:
         self.shape: list = []
         self.fits: dict = {}  # how far the cameras have been moved, and how unequal the photos
         self.at_end = None  # called with this run each time it comes to its end
+        self.shown = False  # a saved model put up to be looked at (App.show): nothing trains
         self.state = "loading"  # loading -> training -> done | stopped | error
         self.error = ""
         self.step = 0
@@ -1669,7 +1724,7 @@ class App:
         recordings: each time it comes to its end (a run that takes more photos does so
         again after them), and when it is stopped or forgotten. A reset on the headset
         used to leave nothing to tell afterwards what the run had done."""
-        if session is None or session.step == 0:
+        if session is None or session.step == 0 or session.shown:
             return
         try:
             told = session.status()
@@ -1699,12 +1754,53 @@ class App:
             found[told.get("key")] = told
         return list(found.values())[::-1][:most]
 
+    def end(self):
+        """The session there is, if any, is stopped and what it came to is kept."""
+        session = self.session
+        if session is None:
+            return
+        session.stop()
+        if session.thread.ident is not None:  # one that is only shown has no thread running
+            session.thread.join(timeout=30)
+        self.keep(session)
+
+    def show(self, data: bytes) -> Session:
+        """Put a saved model up for viewers, in place of whatever session there is:
+        `data` is a recording (the file a recorded run leaves, or any frames kept from
+        a run's stream), and its last frame is what is shown, in the scene it was
+        trained in. Nothing trains. A headset then draws a finished scene at once: to
+        look at it again, to show it to someone, or to see how the headset copes with a
+        scene of that many Gaussians without the hour it took to train."""
+        intro, header, rows = last_recorded(data)
+        splats = unpack_frame(rows)
+        config = intro.get("config") or {}
+        cfg = TrainConfig(**{k: v for k, v in config.items() if k in TrainConfig.__dataclass_fields__})
+        scene = dict(intro.get("scene") or {})
+        cfg.scene = cfg.scene or str(scene.get("name") or "shown")
+        with self.lock:
+            self.end()
+            self.runs += 1
+            session = Session(cfg, None, self.runs, lambda: self.viewers, self.runs_dir, None)
+            session.shown = True
+            session.views["growing"] = bool(cfg.grow)
+            session.views["photos"] = int(scene.get("images") or 0)
+            session.scene_info = scene
+            if cfg.grow:  # positions in a box, as a run that takes more photos sends them
+                session.box = frame_box(splats["means"], None)
+            packed, count, plain = pack_frame(splats, box=session.box)
+            step, psnr, loss = int(header.get("step") or 0), float(header.get("psnr") or 0.0), float(header.get("loss") or 0.0)
+            session.frame = Frame(1, step, packed, count, psnr, loss, 0.0, session.box, plain)
+            session.history = [{"step": step, "gaussians": count, "psnr": psnr, "loss": loss, "elapsed": 0.0}]
+            session.step, session.total_steps, session.count, session.loss = step, step, count, loss
+            session.final = {"psnr": psnr, "views": 0, "shown": True}
+            session.started = session.finished = time.time()
+            session.state = "done"
+            self.session = session
+            return session
+
     def start(self, options: dict) -> Session:
         with self.lock:
-            if self.session is not None:
-                self.session.stop()
-                self.session.thread.join(timeout=30)
-                self.keep(self.session)
+            self.end()
             known = {k: v for k, v in options.items() if k in TrainConfig.__dataclass_fields__}
             cfg = TrainConfig(**known)
             scenes = self.scenes
@@ -1918,6 +2014,10 @@ def make_handler(app: App):
                         app.acks[viewer] = max(app.acks.get(viewer, (0, 0)), mark)
                         app.ack_cond.notify_all()
                     return self._json({"ok": True})
+                if url.path == "/api/show":  # the body is a recording: its last frame is put up
+                    session = app.show(raw)
+                    return self._json({"ok": True, "run": session.run, "step": session.step,
+                                       "gaussians": session.count, "scene": session.cfg.scene})
                 options = json.loads(raw) if raw else {}
                 if url.path == "/api/start":
                     session = app.start(options)
@@ -1930,17 +2030,11 @@ def make_handler(app: App):
                         return self._json({"ok": False, "error": "that scene is not training"})
                     return self._json(session.add_views(options.get("views", [])))
                 if url.path == "/api/stop":
-                    if app.session:
-                        app.session.stop()
-                        app.session.thread.join(timeout=30)
-                        app.keep(app.session)
+                    app.end()
                     return self._json({"ok": True})
                 if url.path == "/api/reset":  # stop, and leave nothing for viewers to show
                     with app.lock:
-                        if app.session:
-                            app.session.stop()
-                            app.session.thread.join(timeout=30)
-                            app.keep(app.session)
+                        app.end()
                         app.session = None
                     return self._json({"ok": True})
             except Exception as error:  # report bad requests to the caller

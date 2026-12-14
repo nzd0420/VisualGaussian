@@ -11,6 +11,7 @@ Training server:
 | `POST /api/views` | `{"scene": "...", "views": [...]}`: more photos, with their poses, for the run in progress (started with `"grow": true`) |
 | `POST /api/stop` | Stop the current run |
 | `POST /api/reset` | Stop, and drop the run so viewers have nothing left to show |
+| `POST /api/show` | The body is a recording (a `.lspl` file: what a recorded run leaves, or frames kept from a run's stream). Its last frame is put up for viewers in place of whatever run there is, in the scene it was trained in, and nothing trains: the status says `done`, with `final.shown` true. For looking at a finished scene again, and for seeing how a headset draws a scene of that many Gaussians without training it. Tried with viewers on a computer, not yet with a headset |
 | `GET /api/runs` | What the last ten runs came to: the status of each as it ended, kept in `summaries.jsonl` beside the recordings, so that a reset leaves something to read |
 | `GET /api/stream?id=V` | Frame stream for viewer `V`; with `&centres=box`, positions in a box where the run has one (below); with `&watch=1`, for a viewer that only looks on (the backend's own page): a frame a second at the most, and a run that keeps pace with its viewers does not wait for it |
 | `POST /api/ack?id=V&run=R&seq=N` | Viewer `V` has drawn frame `N` of run `R` |
