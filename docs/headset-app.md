@@ -287,7 +287,28 @@ smoothness, and only the reconstruction's: the Gaussians are drawn on a picture 
 own, both eyes side by side, and laid over the eye's picture, which stays at full size,
 so the panels and their text are as sharp at 50 percent as at 100. (Shrinking the eye's
 whole picture, as the app first did, made the menus unreadable just when a scene got
-heavy.) At 100 percent the detour changes no pixel. Two savings trade nothing:
+heavy.) At 100 percent the detour changes no pixel.
+
+When the smallest picture is still too much, the faintest Gaussians in view are left
+out: after another 1.2 seconds of late frames those of opacity 0.03 or less, then 0.05,
+0.07, 0.11, 0.16 and 0.24, and they come back first, a step at a time, when the GPU has
+time to spare. A scene can ask for several times what a Quest 3 paints in a frame. A
+lobby walked for 15 minutes came to 1,126,279 Gaussians, half of those drawn under 0.06
+opaque, and from where the wearer had stood each pixel of an eye's picture is painted
+265 times over (the median of 44 places; 558 at the most). In the headset it drew at 13
+to 19 frames a second at 50 percent, 36 to 46 ms of GPU time a frame with 300,000 to
+590,000 in view, and 52 ms with 100,000 to 200,000, where the scenes of two days
+before took 11. Three ways of choosing what to leave out were compared at the same
+saving in painted pixels, by how close the picture stays to the whole scene's from 15
+of the scan's cameras: the faintest (29.8 dB with half the paint gone), the faint and
+small on the screen first (26.2), and the faint and large first (28.5). Sub-pixel Gaussians are not worth looking for: under 0.3 percent of
+those in view are narrower than half a pixel. The server also sends a headset no more
+than 300,000 Gaussians of a scene, the most opaque (`POST /api/budget` in
+[api.md](api.md)): cut to that many, the lobby is 33.8 dB from the whole one, and 130
+times over. Both have been checked on this computer and compiled; neither has been in a
+headset yet.
+
+Two savings trade nothing:
 a quad is four vertices with six indices, not six vertices, and Gaussians wholly out of
 view are left out by the sort instead of being thrown away one by one on the GPU, which in
 the check's view is 62,000 of 114,000. `scripts/app_check.py` draws one frame both ways

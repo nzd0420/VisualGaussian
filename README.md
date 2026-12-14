@@ -373,9 +373,22 @@ demo/                   how the demo footage was made: offline renders, shots, t
   have been run on replays of six kept scans, not with a headset on. A long walk now
   ends with several times the Gaussians in use that it had, and takes longer to train:
   the walk of 25 minutes, at the app's own training, 93 minutes for what took 51, with
-  over a million Gaussians on the way. How the headset draws that many has not been
-  seen: on that walk it held 470,000 at 72 frames a second for the most part, but most
-  of those had faded (seven in eight, in the replay of that walk). Outdoors little fades,
+  over a million Gaussians on the way. **The headset cannot draw what they build.** A
+  lobby walked for 15 minutes, 1,126,279 Gaussians at that point of its training, was
+  put up in the headset (`POST /api/show`) and drew at 13 to 19 frames a second with
+  the picture at half size. It is not the number alone. A place seen in many photos
+  fills with faint Gaussians, half of those drawn under 0.06 opaque where it was 0.10,
+  and a headset pays by the pixel painted: from where the wearer stood each pixel is
+  painted 265 times over, and in the lobby's replay 213 times where the rules of the day
+  before gave 74, for 0.6 dB. Two things now keep the frame rate at the cost of the
+  picture, and neither has been in a headset yet: the server sends a headset the
+  300,000 most opaque Gaussians of a scene, and the app leaves out the faintest in view
+  when the smallest picture is still too much ([docs/headset-app.md](docs/headset-app.md)).
+  The cause is in the training, and a limit there is being tried (`paint_most`, off
+  unless asked for): the strategy adds no Gaussians beside the ones there are while the
+  photos are painted more than so many times over. On the lobby's replay, at a tight
+  setting, that came to 54,366 Gaussians painted 33 times over and 25.36 dB, against
+  26.42 dB without it and 25.85 the day before. Outdoors little fades,
   and nothing but the photos' allowance stops a scene growing: the replay of the walk
   outdoors went to 996,000 Gaussians and took a third longer, for 0.3 dB.
 - **A slower computer builds a thinner scene.** How many Gaussians a new photo starts

@@ -7,7 +7,8 @@ What is checked, on any computer with numpy:
 
   server/growth.py      the run's length and learning rate, which photo is trained on
                         next, which photos are held out, a new photo's camera in the
-                        scene's coordinates, and where new Gaussians are put
+                        scene's coordinates, where new Gaussians are put, and which
+                        Gaussians a headset is sent when a scene has more than it draws
   scripts/webxr_scan.py what the headset's depth sensor measured is kept with the scan,
                         found in the photos it was taken with, and starts the scan and
                         goes on with the photos added; a head path that arrives in pieces gives the same poses as one
@@ -45,7 +46,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import dashboard  # noqa: E402
 import dev_proxy  # noqa: E402
 import webxr_scan  # noqa: E402
-from growth import (MomentSplit, Schedule, ViewSampler, borne_out, pair_depths, photo_share,  # noqa: E402
+from growth import (MomentSplit, Schedule, Shortlist, ViewSampler, borne_out, pair_depths, photo_share,  # noqa: E402
                     place_camera, rows_left, seed_points, seeds_now, split_views, transform_scale,
                     unsensed, view_need)
 from webxr_scan import Lens, PoseHistory, Scans  # noqa: E402
@@ -429,6 +430,80 @@ def seeds():
     check(rows_left(np.zeros(10, bool)) is None, "all faded: the scene is left as it is")
     check(rows_left(np.r_[np.ones(7, bool), np.zeros(3, bool)]).tolist() == list(range(7)),
           "taken out at the end: the rest stay where they are")
+
+
+def shortlist():
+    """A headset is sent the Gaussians that matter most, each in a row of its own."""
+    rng = np.random.default_rng(11)
+    sent = Shortlist()
+    check(sent.pick(rng.uniform(size=500), 500) is None and sent.pick(rng.uniform(size=500), 0) is None,
+          "a scene that fits, or no most set: all of it is sent")
+    matters = rng.uniform(size=2000)
+    slots = sent.pick(matters, 600)
+    best = set(np.argsort(matters)[-600:].tolist())
+    check(len(slots) == 600 and set(slots.tolist()) == best, "the first time: exactly the ones that matter most")
+    own = np.array([row in best for row in range(600)])
+    check((slots[own] == np.arange(600)[own]).all(), "one among the first rows is sent in the row it has")
+    check((np.diff(slots[~own]) > 0).all() and (slots[~own] >= 600).all(), "the gaps filled from further down, in order")
+
+    # Near the line they do not change places: one keeps its slot until it matters
+    # less than half as much as the least that would be let in.
+    least = np.sort(matters)[-600]
+    wobble = matters * rng.uniform(0.9, 1.1, size=2000)
+    again = sent.pick(wobble, 600)
+    check((again == slots).all(), "a tenth more or less: nobody changes places")
+    faded = matters.copy()
+    gone = slots[rng.choice(600, 50, replace=False)]
+    faded[gone] = least * 0.3
+    after = sent.pick(faded, 600)
+    changed = after != slots
+    check(set(slots[changed].tolist()) == set(gone.tolist()), "the ones that faded give up their slots, and only they")
+    check(len(set(after.tolist())) == 600 and not set(after.tolist()) & set(gone.tolist()),
+          "each slot has a Gaussian of its own, and none that just gave one up")
+    rest = np.setdiff1d(np.arange(2000), slots)
+    check(set(after[changed].tolist()) == set(rest[np.argsort(faded[rest])[-50:]].tolist()),
+          "they go to the ones that matter most of those left out")
+
+    # A scene that grows, fades and is tidied for a long while. Every Gaussian has a
+    # name here; a viewer that adds up the differences must always hold the same
+    # Gaussian in a row until that one gives the row up.
+    sent, most = Shortlist(), 300
+    names = np.arange(200)
+    matters = rng.uniform(0.2, 1.0, size=200)
+    newest, held, kept_rows, changes, steady = 200, None, 0, 0, True
+    for step in range(400):
+        if step % 3 == 0:  # some are added at the end
+            more = int(rng.integers(5, 40))
+            names = np.r_[names, np.arange(newest, newest + more)]
+            matters = np.r_[matters, rng.uniform(0.2, 1.0, size=more)]
+            newest += more
+        matters = matters * rng.uniform(0.93, 1.06, size=len(matters))
+        if step % 7 == 6:  # the faded are taken out, and the last rows fill the holes
+            rows = rows_left(matters > 0.12)
+            if rows is not None:
+                sent.moved(rows, len(matters))
+                names, matters = names[rows], matters[rows]
+        slots = sent.pick(matters, most)
+        if slots is None:
+            held = None
+            continue
+        least = np.sort(matters)[-most]
+        steady &= len(set(slots.tolist())) == most and slots.min() >= 0 and slots.max() < len(matters)
+        steady &= bool((matters[slots] >= least * Shortlist.HOLD).all())
+        now = names[slots]
+        if held is not None:
+            same = now == held
+            kept_rows += int(same.sum())
+            changes += int((~same).sum())
+            # one that left its row did so because it was taken out or no longer mattered
+            left = held[~same]
+            where = {int(name): k for k, name in enumerate(names)}
+            steady &= all(int(name) not in where or matters[where[int(name)]] < least for name in left)
+            steady &= not set(left.tolist()) & set(now.tolist())
+        held = now
+    check(steady, "400 frames of a scene that grows and is tidied: every slot a Gaussian of its own that still matters")
+    check(changes > 0 and changes < 0.05 * (changes + kept_rows),
+          "and from one frame to the next fewer than one row in twenty changes hands")
 
 
 def png(picture: np.ndarray) -> bytes:
@@ -958,6 +1033,7 @@ def main():
     split()
     camera()
     seeds()
+    shortlist()
     history()
     folder = Path(tempfile.mkdtemp(prefix="growth-check-"))
     try:

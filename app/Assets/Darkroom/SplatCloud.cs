@@ -69,6 +69,11 @@ namespace Darkroom
         /// <summary>1 draws the scene as trained; lower fades it out.</summary>
         public float Opacity = 1f;
 
+        /// <summary>Leave out the Gaussians no more opaque than this, in 255ths (0: none but
+        /// those switched off). For a view with more to paint than the headset has time
+        /// for (Headset.cs): the faintest are what the picture misses least.</summary>
+        public byte Floor;
+
         /// <summary>Leave out this fraction of the Gaussians, the farthest first. Only for
         /// measuring what they cost: the picture is wrong with anything but 0.</summary>
         public float SkipFraction;
@@ -163,7 +168,7 @@ namespace Darkroom
             Matrix4x4 across = ToWorld.transpose;
             sortHandle = new SortJob
             {
-                Packed = packed, Count = Count, Fixed = centres,
+                Packed = packed, Count = Count, Fixed = centres, Floor = Floor,
                 Eye = ToWorld.inverse.MultiplyPoint3x4(eye),
                 // forward . (ToWorld x) = (ToWorld^T forward) . x: depth stays in world units.
                 Forward = across.MultiplyVector(rotation * Vector3.forward),
@@ -244,12 +249,14 @@ namespace Darkroom
         /// 16-bit depth keys. Leaves out those switched off (zero opacity), those behind the
         /// viewer, and those wholly outside what the viewer sees: none of them would put a
         /// pixel on the screen, and every one left out is vertices the GPU does not run.
+        /// With a `Floor`, those no more opaque than it are left out as well.
         /// </summary>
         [BurstCompile]
         struct SortJob : IJob
         {
             [ReadOnly] public NativeArray<uint> Packed;
             public int Count;
+            public uint Floor;   // opacity, in 255ths, that is not drawn
             public float4 Fixed; // a corner and a step if the centres are whole numbers
             public float3 Eye, Forward, Right, Up;
             public float4 Edges; // tangents: left, right, down, up
@@ -298,7 +305,7 @@ namespace Darkroom
                                 depth = float.NaN;
                             }
                         }
-                        if (depth < Behind) depth = float.NaN;
+                        if (depth < Behind || w0 >> 24 <= Floor) depth = float.NaN;
                     }
                     Depths[i] = depth;
                 }
