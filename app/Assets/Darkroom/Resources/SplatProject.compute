@@ -1,24 +1,21 @@
 // Works out, once for each eye, where every Gaussian in the sorted order falls on the
-// picture: its centre, the two axes of its quad in pixels, its colour and its opacity
-// after blur. The vertex shader (the second pass of Splats.shader) then only reads that
-// and places a corner.
+// picture: its centre, the two axes of its quad, its colour and its opacity after blur.
+// The vertex shader (Splats.shader) then only reads that and places a corner.
 //
-// Before, each of a quad's four corners worked all of it out for itself, and a GPU that
-// draws in tiles runs the vertex shader once to sort the quads into tiles and again to
-// draw them: eight times and more for each Gaussian and eye.
+// The projection is adapted from Spark 2.4.0, Copyright (c) 2025 WORLD LABS
+// TECHNOLOGIES, INC. (MIT: see THIRD_PARTY_NOTICES.md), and matches the WebXR viewer: 0.3
+// px of blur, opacity adjusted to preserve energy, a sqrt(5) cutoff.
 //
-// What it did in the headset is not what it was written for. With a lobby of 1,126,279
-// Gaussians the GPU's time for a frame did not fall (measured back to back: 109 ms
-// against 102 at 70 percent of the eye's size, 61 against 62 at 50 on another go): the
-// time is not in this arithmetic. But the wearer, who before had the scene lagging
-// behind a turning head and frames dropped, found the lag gone with it and only the
-// frame rate low. Why is not known, and nothing was recorded that would tell. It is
-// kept for that.
-//
-// The arithmetic is the vertex shader's own, line for line (Splats.shader, adapted from
-// Spark 2.4.0, MIT: see THIRD_PARTY_NOTICES.md). The picture is the same but for
-// rounding: of the 1.48 million pixels of a lobby in both eyes, 1,100 to 1,650 differ, by
-// five levels of 255 at the most (scripts/render_check.py).
+// Until version 3.4 each of a quad's four corners worked all of this out for itself in
+// the vertex shader, which a GPU that draws in tiles runs more than once. Doing it here
+// did not make a frame faster in the headset: with a lobby of 1,126,279 Gaussians the
+// GPU's time was 109 ms against 102 at 70 percent of the eye's size, and 61 against 62
+// at 50 on another go. But the wearer, who before had the scene lagging behind a
+// turning head and frames dropped, found the lag gone and only the frame rate low. Why
+// is not known. It was taken up for that, and the old way taken out; the pictures of the
+// two differed by rounding only, 1,100 to 1,650 of the 1.48 million pixels of that
+// lobby in both eyes by five levels of 255 at the most (the old way and the check that
+// drew a scene both ways are in the history, at commit 802e000).
 //
 // What is written, eight words for each place in the order and eye, plain words as the
 // Gaussians themselves are kept (a struct's layout is not the same on every GPU):

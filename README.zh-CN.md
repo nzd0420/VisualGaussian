@@ -185,7 +185,6 @@ app/                    头显 app,一个 Unity 工程
   Assets/Editor/        ProjectSetup.cs:从命令行配置成 Quest 构建并打包
                         PairingCheck.cs:不用头显检查二维码识别
                         StreamCapture.cs:app_check.py 背后的命令行自检
-                        RenderCheck.cs:render_check.py 背后的那个
                         PanelPreview.cs:不用头显生成面板的预览图
 launcher/
   darkroom_backend.py   把后端做成一个 Windows 程序:环境、服务、Tailscale、配对二维码
@@ -204,7 +203,6 @@ scripts/
   synthetic_scan.py     向运行中的服务器发送一次光线追踪合成的扫描:不用头显的自检
   growth_check.py       growth.py 的检查,任何装了 numpy 的电脑都能跑
   app_check.py          在 Unity 编辑器里对着一台服务器运行 app 的渲染器
-  render_check.py       在编辑器里把保存的场景按 app 的两种画法各画一遍并对比
   pose_check.py         把一次扫描的位姿和照片画面本身(特征匹配)对照
   calibrate_scan.py     在一次录下的扫描上测量相机与位姿的时间差
   deploy_cloud.sh, setup_cloud.sh    把后端放到云 GPU 实例上

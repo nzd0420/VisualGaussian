@@ -314,10 +314,11 @@ What was tried that night, in the headset with builds made for it unless said:
   GPU's time did not fall (109 ms against 102 at 70 percent, measured back to back; 61
   against 62 at 50 another time). But the wearer, who before had the scene lagging
   behind a turning head and frames dropped, found the lag gone and only the frame rate
-  low. Why is not known. It is the one thing kept. On this computer the two give the
-  same picture but for rounding: about a pixel in a thousand differs, by a few levels of
-  255 (`scripts/render_check.py`, which draws a saved scene both ways in the Unity
-  editor).
+  low. Why is not known. It was taken up for that, and since 3.4 it is the only way
+  the app draws. Drawn both ways in the Unity editor on this computer, a saved scene
+  gave the same picture but for rounding: about a pixel in a thousand differed, by a
+  few levels of 255. The old way and that check are in the repository's history
+  (commit `802e000`), not in the code.
 - One triangle a Gaussian in place of a quad: slower (177 to 190 ms at 100 percent
   against 142 to 154).
 - Quads wholly off an eye's picture not handed to the GPU: no difference outside the

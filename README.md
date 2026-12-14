@@ -315,7 +315,6 @@ app/                    the headset app, a Unity project
   Assets/Editor/        ProjectSetup.cs: set up for a Quest and build, from the command line
                         PairingCheck.cs: the check of the QR reading, without a headset
                         StreamCapture.cs: the command-line check behind app_check.py
-                        RenderCheck.cs: the one behind render_check.py
                         PanelPreview.cs: a picture of the panels, without a headset
 launcher/
   darkroom_backend.py   the backend as one Windows program: environment, servers, Tailscale, pairing code
@@ -334,7 +333,6 @@ scripts/
   synthetic_scan.py     send a ray-traced scan to a running server: a check with no headset
   growth_check.py       checks of growth.py, on any computer with numpy
   app_check.py          run the app's renderer in the Unity editor against a server
-  render_check.py       draw a saved scene both ways the app can, in the editor, and compare
   pose_check.py         sets a scan's poses beside what its pictures say (feature matches)
   calibrate_scan.py     measures the camera-to-pose time offset on a recorded scan
   deploy_cloud.sh, setup_cloud.sh    put the backend on a cloud GPU instance

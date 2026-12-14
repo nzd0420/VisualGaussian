@@ -52,7 +52,8 @@ namespace Darkroom.EditorTools
             outFolder = Env("DARKROOM_OUT", Path.Combine(Application.dataPath, "..", "Logs"));
             Directory.CreateDirectory(outFolder);
             maxSteps = int.Parse(Env("DARKROOM_STEPS", "3000"));
-            cloud = new SplatCloud(AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Splats.shader"));
+            cloud = new SplatCloud(AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/Splats.shader"),
+                AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/Darkroom/Resources/SplatProject.compute"));
             layer = new SplatLayer(AssetDatabase.LoadAssetAtPath<Shader>("Assets/Darkroom/SplatComposite.shader"));
             stream = new LsplStream(url, Env("DARKROOM_TOKEN"));
             string scene = Env("DARKROOM_SCENE");
@@ -197,6 +198,11 @@ namespace Darkroom.EditorTools
                 int small = Mathf.RoundToInt(Size * percent / 100f);
                 layer.Render(cloud, new[] { view }, new[] { projection }, 1, small, small);
             }
+            else
+            {
+                cloud.Project(commands, new[] { view }, new[] { GL.GetGPUProjectionMatrix(projection, true) }, 1,
+                    Size, Size);
+            }
             commands.SetRenderTarget(target);
             commands.ClearRenderTarget(true, true, Color.black);
             if (percent > 0)
@@ -208,7 +214,7 @@ namespace Darkroom.EditorTools
             }
             else
             {
-                cloud.Draw(commands, view, GL.GetGPUProjectionMatrix(projection, true), Size, Size);
+                cloud.Draw(commands, 0);
             }
             Graphics.ExecuteCommandBuffer(commands);
             commands.Release();

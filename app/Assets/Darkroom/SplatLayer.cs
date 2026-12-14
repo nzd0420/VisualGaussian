@@ -72,15 +72,13 @@ namespace Darkroom
             }
             // Where the Gaussians fall is worked out for both eyes first, before turning
             // to the picture, so that drawing it is not broken off in the middle.
-            bool ahead = cloud.WorksAhead && cloud.Visible;
-            if (ahead) cloud.Project(commands, eyeViews, gpuProjections, eyes, width, height);
+            cloud.Project(commands, eyeViews, gpuProjections, eyes, width, height);
             commands.SetRenderTarget(picture);
             commands.ClearRenderTarget(false, true, Color.clear);
             for (int eye = 0; eye < eyes; eye++)
             {
                 commands.SetViewport(new Rect(eye * width, 0, width, height));
-                if (ahead) cloud.DrawProjected(commands, eye, width, height);
-                else cloud.Draw(commands, eyeViews[eye], gpuProjections[eye], width, height);
+                cloud.Draw(commands, eye);
             }
             RenderTexture before = RenderTexture.active;
             Graphics.ExecuteCommandBuffer(commands);

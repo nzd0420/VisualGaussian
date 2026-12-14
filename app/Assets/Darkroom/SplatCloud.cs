@@ -18,11 +18,8 @@ namespace Darkroom
     /// on a worker thread, a frame or two behind the head.
     ///
     /// Where each Gaussian falls on an eye's picture is worked out once a frame by a
-    /// compute shader (Project), and drawing only places the corners of its quad
-    /// (DrawProjected). Without the compute shader, or with `Ahead` off, every corner
-    /// works it out for itself as it always did (Draw): the same picture, in the same GPU
-    /// time by the headset's measure, but with it the wearer found a heavy scene lagging
-    /// behind a turning head (see SplatProject.compute).
+    /// compute shader (Project, with Resources/SplatProject.compute), and drawing only
+    /// places the corners of its quad (Draw).
     /// </summary>
     public sealed class SplatCloud : IDisposable
     {
@@ -35,8 +32,6 @@ namespace Darkroom
         static readonly int FixedId = Shader.PropertyToID("_SplatFixed");
         static readonly int OpacityId = Shader.PropertyToID("_Opacity");
         static readonly int FirstId = Shader.PropertyToID("_First");
-        static readonly int ViewId = Shader.PropertyToID("_SplatView");
-        static readonly int ProjectionId = Shader.PropertyToID("_SplatProjection");
         static readonly int TargetId = Shader.PropertyToID("_SplatTarget");
         static readonly int ProjectedId = Shader.PropertyToID("_Projected");
         static readonly int ViewsId = Shader.PropertyToID("_SplatViews");
@@ -88,28 +83,19 @@ namespace Darkroom
         /// <summary>1 draws the scene as trained; lower fades it out.</summary>
         public float Opacity = 1f;
 
-        /// <summary>Work out where the Gaussians fall once a frame, ahead of drawing them
-        /// (when there is a compute shader to do it with). Off: as it was done before,
-        /// by every corner of every quad, which is what scripts/render_check.py compares
-        /// it with.</summary>
-        public bool Ahead = true;
-
-        /// <summary>The Gaussians' places are worked out ahead: call Project, then
-        /// DrawProjected for each eye. Otherwise Draw for each eye.</summary>
-        public bool WorksAhead => Ahead && projector != null;
-
         /// <summary>Leave out this fraction of the Gaussians, the farthest first. Only for
         /// measuring what they cost: the picture is wrong with anything but 0.</summary>
         public float SkipFraction;
 
-        public SplatCloud(Shader shader, ComputeShader projector = null, int initialCapacity = 320_000)
+        public SplatCloud(Shader shader, ComputeShader projector, int initialCapacity = 320_000)
         {
             material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-            if (projector != null && SystemInfo.supportsComputeShaders && material.passCount > 1)
+            if (projector != null && SystemInfo.supportsComputeShaders)
             {
                 this.projector = projector;
                 projectKernel = projector.FindKernel("Project");
             }
+            else Debug.LogError("[darkroom] no compute shader to work out where the Gaussians fall: none will be drawn");
             buckets = new NativeArray<int>(1 << KeyBits, Allocator.Persistent);
             sortedCount = new NativeReference<int>(Allocator.Persistent);
             quadIndices = new GraphicsBuffer(GraphicsBuffer.Target.Index, 6, sizeof(ushort));
@@ -227,43 +213,17 @@ namespace Darkroom
             if (Drawn > 0) orderBuffer.SetData(sorted, 0, 0, Drawn);
         }
 
-        void Bind(MaterialPropertyBlock block)
-        {
-            block.SetBuffer(SplatsId, splatBuffer);
-            block.SetBuffer(OrderId, orderBuffer);
-            block.SetMatrix(ToWorldId, ToWorld);
-            block.SetVector(FixedId, centres);
-            block.SetFloat(OpacityId, Opacity);
-            block.SetInt(FirstId, Skipped);
-        }
-
         int Skipped => Mathf.Clamp(Mathf.RoundToInt(Drawn * SkipFraction), 0, Mathf.Max(0, Drawn - 1));
 
-        /// <summary>There is something to draw.</summary>
-        public bool Visible => Drawn > 0 && Opacity > 0f;
-
-        /// <summary>
-        /// Draw into whatever the command buffer is rendering to, `width` by `height`
-        /// pixels of it (its viewport), as one eye sees it: `view` takes the world to the
-        /// eye, which looks along -z, and `projection` is the eye's as the GPU wants it
-        /// (GL.GetGPUProjectionMatrix).
-        /// </summary>
-        public void Draw(CommandBuffer commands, Matrix4x4 view, Matrix4x4 projection, int width, int height)
-        {
-            if (!Visible) return;
-            Bind(properties);
-            commands.SetGlobalMatrix(ViewId, view);
-            commands.SetGlobalMatrix(ProjectionId, projection);
-            commands.SetGlobalVector(TargetId, new Vector4(width, height, 0f, 0f));
-            commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 0,
-                MeshTopology.Triangles, 6, Drawn - Skipped, properties);
-        }
+        /// <summary>There is something to draw, and the means to draw it.</summary>
+        public bool Visible => Drawn > 0 && Opacity > 0f && projector != null;
 
         /// <summary>
         /// Work out where the Gaussians in the order fall for each of the eyes given (two
-        /// at the most), on pictures of `width` by `height` pixels: the views and the
-        /// projections as for Draw. To be put in the command buffer before it turns to
-        /// what is drawn into; DrawProjected then draws an eye.
+        /// at the most), on pictures of `width` by `height` pixels. A view takes the world
+        /// to its eye, which looks along -z, and a projection is the eye's as the GPU
+        /// wants it (GL.GetGPUProjectionMatrix). To be put in the command buffer before it
+        /// turns to what is drawn into; Draw then draws an eye.
         /// </summary>
         public void Project(CommandBuffer commands, Matrix4x4[] views, Matrix4x4[] projections, int eyes,
             int width, int height)
@@ -300,14 +260,14 @@ namespace Darkroom
             commands.DispatchCompute(projector, projectKernel, (count + 63) / 64, 1, 1);
         }
 
-        /// <summary>Draw one of the eyes Project worked out, into `width` by `height`
-        /// pixels of whatever the command buffer is rendering to (its viewport).</summary>
-        public void DrawProjected(CommandBuffer commands, int eye, int width, int height)
+        /// <summary>Draw one of the eyes Project worked out, into whatever the command
+        /// buffer is rendering to: its viewport, of the size Project was given.</summary>
+        public void Draw(CommandBuffer commands, int eye)
         {
             if (!Visible || projectedBuffer == null) return;
             properties.SetBuffer(ProjectedId, projectedBuffer);
             commands.SetGlobalInt(EyeId, eye);
-            commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 1,
+            commands.DrawProcedural(quadIndices, Matrix4x4.identity, material, 0,
                 MeshTopology.Triangles, 6, Drawn - Skipped, properties);
         }
 
