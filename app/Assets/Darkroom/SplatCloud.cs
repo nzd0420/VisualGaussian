@@ -90,7 +90,8 @@ namespace Darkroom
 
         /// <summary>Work out where the Gaussians fall once a frame, ahead of drawing them
         /// (when there is a compute shader to do it with). Off: as it was done before,
-        /// by every corner of every quad. For comparing the two.</summary>
+        /// by every corner of every quad, which is what scripts/render_check.py compares
+        /// it with.</summary>
         public bool Ahead = true;
 
         /// <summary>The Gaussians' places are worked out ahead: call Project, then
