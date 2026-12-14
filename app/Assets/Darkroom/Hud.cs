@@ -114,7 +114,8 @@ namespace Darkroom
                         + $"sort {cloud.SortMs:F1} ms   upload {cloud.UploadMs:F1} ms")
                     + " | " + (shown != null ? $"step {shown.step}   " : "waiting for the server   ")
                     + state + (error.Length > 0 ? "   " + error : "") + "   |   " + showing + scan
-                    + $" | eye {EyeSize(display)}, Gaussians at {Headset.RenderPercent}%");
+                    + $" | eye {EyeSize(display)}, Gaussians at {Headset.RenderPercent}%"
+                    + (Controls.PassthroughOff ? ", passthrough off" : ""));
             }
             since = 0f;
             frames = 0;

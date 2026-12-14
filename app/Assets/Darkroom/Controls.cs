@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.XR.ARFoundation;
 
 namespace Darkroom
 {
@@ -16,6 +17,15 @@ namespace Darkroom
     /// At room scale the two are never shown one over the other, as in the web viewer: going
     /// to the reconstruction, the room first goes black, then the Gaussians appear; coming
     /// back, the other way round. The table-top hologram just stands in the real room.
+    ///
+    /// Passthrough is switched off when it shows nothing: a finished reconstruction alone
+    /// on screen, nothing being scanned or trained, for two seconds. Behind the black sheet
+    /// it cost what the wearer cannot see, and while it is on a Quest 3 holds its GPU at
+    /// 456 MHz of 640 whatever an app asks for (Headset.cs). It is the scanner's cameras
+    /// too, so it is on again at once for the real room, the table top, a scan, a
+    /// training that may take more photos, or a pairing code. Without it the headset does
+    /// not agree to hide its boundary: walk inside it, or with it switched off in the
+    /// headset's own settings.
     /// </summary>
     public sealed class Controls : MonoBehaviour
     {
@@ -30,6 +40,11 @@ namespace Darkroom
         MaterialPropertyBlock block;
         float target, at; // 0: the real room; 1: the reconstruction
         bool hadScene;
+        ARCameraManager cameras; // passthrough, and what the scanner takes its photos with
+        float unusedFor;
+
+        /// <summary>Passthrough is switched off: only a finished reconstruction is on screen.</summary>
+        public static bool PassthroughOff { get; private set; }
 
         /// <summary>The wearer has asked for the reconstruction, not the real room.</summary>
         public bool WantsReconstruction => target > 0.5f;
@@ -111,6 +126,7 @@ namespace Darkroom
         {
             SplatCloud cloud = viewer.Cloud;
             if (cloud == null) return;
+            Passthrough();
             bool hasScene = viewer.HasScene;
             // The first frame of a reconstruction: switch to it. After that the choice is the
             // wearer's, so B can keep the real room in view while the scene trains.
@@ -127,6 +143,30 @@ namespace Darkroom
             at = Mathf.MoveTowards(at, target, Time.unscaledDeltaTime / (2f * FadeSeconds));
             // First half of the way: the room goes black. Second half: the Gaussians appear.
             Show(black: Mathf.Min(1f, at * 2f), splats: Mathf.Max(0f, at * 2f - 1f));
+        }
+
+        /// <summary>Off when nobody can see it and nothing uses its cameras; on otherwise.</summary>
+        void Passthrough()
+        {
+            if (cameras == null) cameras = FindFirstObjectByType<ARCameraManager>(FindObjectsInactive.Include);
+            if (cameras == null) return;
+            string training = viewer.Status.state;
+            bool unused = at >= 1f && target > 0.5f && !viewer.Table && viewer.HasScene
+                && training != "training" && training != "loading"
+                && (scanner == null || (scanner.State == Scanner.Phase.Idle && !scanner.Adding && !scanner.Handed))
+                && !Pairing.Active;
+            unusedFor = unused ? unusedFor + Time.unscaledDeltaTime : 0f;
+            bool off = unusedFor > 2f;
+            if (off)
+            {
+                // Each frame: the scanner starts the cameras again when the headset wakes.
+                if (cameras.enabled) cameras.enabled = false;
+            }
+            else if (PassthroughOff) cameras.enabled = true;
+            if (off == PassthroughOff) return;
+            PassthroughOff = off;
+            Debug.Log(off ? "[darkroom] passthrough off: a finished reconstruction is all there is on screen"
+                : "[darkroom] passthrough on again");
         }
 
         void Show(float black, float splats)

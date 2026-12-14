@@ -4,6 +4,7 @@ using System.Text;
 using UnityEngine;
 using UnityEngine.XR;
 using UnityEngine.XR.OpenXR;
+using UnityEngine.XR.OpenXR.Features.Extensions.PerformanceSettings;
 using UnityEngine.XR.OpenXR.Features.Meta;
 
 namespace Darkroom
@@ -23,6 +24,14 @@ namespace Darkroom
     /// reconstruction is hardly noticed. Only the Gaussians are made smaller
     /// (SplatLayer.cs): the panels are drawn on the eye's full-size picture whatever the
     /// fraction, because small text is what a smaller picture spoils first.
+    ///
+    /// The headset is asked for the GPU's highest level. Drawing Gaussians is painting
+    /// pixels, and painting goes as fast as the GPU's clock and no faster. Asking is not
+    /// having: while passthrough is on, a Quest 3 holds the GPU at its second level, 456
+    /// MHz of 640, whatever an app asks for (Meta's "CPU and GPU levels"). So passthrough
+    /// is turned off when a finished reconstruction is all there is on screen
+    /// (Controls.cs), and only then does the asking count. It costs battery and warmth,
+    /// and the headset takes the speed back if it gets too hot; what it says is logged.
     ///
     /// The headset's boundary is asked to stay hidden. The app is passthrough from start to
     /// end and is for walking round a room, so the grid that a game needs only gets in the
@@ -45,6 +54,9 @@ namespace Darkroom
         int wanted;         // the settings' figure the current choice was made under
         float slowFor, spareFor, frame = 1f / 72f, heldUntil, settleUntil, boundaryAt;
         int boundarySaid = int.MinValue;
+        bool fastAsked;
+        float fastAt;
+        int fastTries;
 
         /// <summary>What the Gaussians are being drawn at now, in percent of the eye's full size.</summary>
         public static int RenderPercent { get; private set; }
@@ -116,6 +128,35 @@ namespace Darkroom
         {
             // One line per message in `adb logcat`, without a stack trace after each.
             Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
+            XrPerformanceSettingsFeature.OnXrPerformanceChangeNotification += HeadsetSays;
+        }
+
+        void OnDestroy()
+        {
+            XrPerformanceSettingsFeature.OnXrPerformanceChangeNotification -= HeadsetSays;
+        }
+
+        static void HeadsetSays(PerformanceChangeNotification change)
+        {
+            Debug.Log($"[darkroom] the headset says: {change.domain} {change.subDomain} went from {change.fromLevel} to {change.toLevel}");
+        }
+
+        /// <summary>Ask for the GPU's highest level, once the headset is there to be
+        /// asked: it only hears it while a session runs.</summary>
+        void AskForSpeed()
+        {
+            if (fastAsked || Time.unscaledTime < fastAt) return;
+            fastAt = Time.unscaledTime + 1f;
+            if (XrPerformanceSettingsFeature.SetPerformanceLevelHint(PerformanceDomain.Gpu, PerformanceLevelHint.Boost))
+            {
+                fastAsked = true;
+                Debug.Log("[darkroom] asked the headset for the GPU's highest level (boost)");
+            }
+            else if (++fastTries == 15)
+            {
+                fastAsked = true; // not asked again
+                Debug.Log("[darkroom] the headset did not take a request for the GPU's highest level");
+            }
         }
 
         void HideBoundary()
@@ -144,6 +185,7 @@ namespace Darkroom
         {
             Scale();
             HideBoundary();
+            AskForSpeed();
             if (!floored)
             {
                 SubsystemManager.GetSubsystems(inputs);

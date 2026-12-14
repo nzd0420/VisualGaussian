@@ -88,12 +88,14 @@ namespace Darkroom.EditorTools
                 // coordinates under it (Room.cs).
                 // HeadTrack is the app's own: the head at a photo's moment (HeadTrack.cs).
                 // Occlusion is how the depth sensor's map is had (Depth.cs).
+                // Performance settings let the app ask for the GPU's full speed (Headset.cs).
                 if (type == "MetaQuestFeature" || type == "OculusTouchControllerProfile"
                     || type == "MetaQuestTouchPlusControllerProfile"
                     || type == "ARSessionFeature" || type == "ARCameraFeature"
                     || type == "OpenXRCompositionLayersFeature"
                     || type == "BoundaryVisibilityFeature" || type == "ARAnchorFeature"
-                    || type == "HeadTrack" || type == "AROcclusionFeature")
+                    || type == "HeadTrack" || type == "AROcclusionFeature"
+                    || type == "XrPerformanceSettingsFeature")
                 {
                     feature.enabled = true;
                     EditorUtility.SetDirty(feature);
