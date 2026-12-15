@@ -17,7 +17,7 @@ Once the scan is training you can walk out of the room it covered and press noth
 app takes photos by itself wherever it has too few, they join the training run in
 progress, and the next room comes up out of fog while the first keeps sharpening.
 
-A computer vision course project, made by Yann and Zidong.
+A computer vision course project, made by and Zidong and other three.
 
 ## Why
 
