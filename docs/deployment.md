@@ -66,8 +66,9 @@ python scripts/run_local.py --public      # plain HTTP on port 6006, token requi
 tailscale funnel --bg 6006
 ```
 
-The first time, `tailscale funnel` prints a link that turns Funnel on for your tailnet;
-`tailscale funnel status` then shows the address, which stays the same across restarts.
+The first time, `tailscale funnel` prints a link that turns Funnel on for your tailnet
+and waits, without ending, until that has been done in a browser; it then goes on by
+itself. `tailscale funnel status` then shows the address, which stays the same across restarts.
 In Tailscale's settings, turn on Run unattended, so that it stays connected with no one
 signed in to the app. As on a cloud instance, every request must carry the access token
 (`ACCESS_TOKEN` in `scripts/local.env`, made on the first run). When Windows asks whether

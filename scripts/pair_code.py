@@ -28,6 +28,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -119,14 +121,65 @@ def tailscale_state() -> dict:
     return state
 
 
-def start_funnel(port: int = 6006):
+def follow(command: list, heard=None, wait: float = 600.0, stop=None):
+    """A command run to its end, with what it prints handed on as it comes: `heard` is
+    called with all it has said so far, each time it says more. This is for a command
+    that asks something of the person and waits for it, where `run` would hear nothing
+    until the wait was over. Returns its exit code and all it said; (None, what it had
+    said) when it could not be started, when it had not ended after `wait` seconds, or
+    when `stop` (a threading.Event) was set: in the last two it is ended."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, creationflags=flags)
+    except OSError as error:
+        return None, str(error)
+    said = []
+
+    def listen():
+        # Whatever has come, at once: a question may be left without the end of its line.
+        while True:
+            piece = process.stdout.read1(4096)
+            if not piece:
+                return
+            said.append(piece)
+            if heard is not None:
+                heard(b"".join(said).decode("utf-8", "replace"))
+
+    listener = threading.Thread(target=listen, daemon=True)
+    listener.start()
+    until = time.time() + wait
+    ended = False
+    while process.poll() is None:
+        if time.time() > until or (stop is not None and stop.is_set()):
+            process.kill()
+            ended = True
+            break
+        time.sleep(0.2)
+    process.wait()
+    listener.join(2.0)
+    return (None if ended else process.returncode), b"".join(said).decode("utf-8", "replace")
+
+
+def funnel_link(said: str) -> str:
+    """The link in what Tailscale said, where it asks for something to be allowed on the
+    account: nothing when it asks for nothing."""
+    return next((word for word in said.split() if word.startswith("https://login.tailscale.com")), "")
+
+
+def start_funnel(port: int = 6006, heard=None, wait: float = 600.0, stop=None):
     """Ask Tailscale to publish a local port at this computer's public address, and keep
-    doing so across restarts. Returns whether it did and what it said: the first time on
-    an account, a link that turns Funnel on for it."""
+    doing so across restarts. Returns whether it did and what it said.
+
+    The first time Funnel is used on an account, Tailscale prints a link that allows it
+    there and then waits, without ending, until that has been done in a browser; only
+    then does it go on and publish the port. So what it says is handed to `heard` as it
+    comes (see `follow`; `funnel_link` finds the link in it), and it is given `wait`
+    seconds, or until `stop` is set, to be answered."""
     command = tailscale()
     if not command:
         return False, "Tailscale is not installed"
-    result, out = run([command, "funnel", "--bg", str(port)], timeout=40.0)
+    result, out = follow([command, "funnel", "--bg", str(port)], heard, wait, stop)
     return result == 0, out.strip()
 
 

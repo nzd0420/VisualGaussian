@@ -30,7 +30,7 @@ python scripts/run_local.py --public      # 在 6006 端口提供普通 HTTP,要
 tailscale funnel --bg 6006
 ```
 
-第一次运行时 `tailscale funnel` 会打印一个链接,用来为你的 tailnet 启用 Funnel;之后 `tailscale funnel status` 会显示地址,重启后不变。在 Tailscale 的设置里打开 Run unattended,这样即使没有人登录这个 app,它也保持连接。和云实例一样,每个请求都必须带访问令牌(`scripts/local.env` 里的 `ACCESS_TOKEN`,第一次运行时生成)。Windows 询问是否允许 Python 接受连接时点取消:Funnel 从本机访问这个端口,局域网不需要访问。
+第一次运行时 `tailscale funnel` 会打印一个链接,用来为你的 tailnet 启用 Funnel,然后停在那里等,直到你在浏览器里启用之后才自己接着做完;之后 `tailscale funnel status` 会显示地址,重启后不变。在 Tailscale 的设置里打开 Run unattended,这样即使没有人登录这个 app,它也保持连接。和云实例一样,每个请求都必须带访问令牌(`scripts/local.env` 里的 `ACCESS_TOKEN`,第一次运行时生成)。Windows 询问是否允许 Python 接受连接时点取消:Funnel 从本机访问这个端口,局域网不需要访问。
 
 要让它一直在线,先在电源选项里设置接通电源时从不睡眠、合上盖子时不采取任何操作,再用 darkroom 环境的 `python.exe` 运行:
 

@@ -352,7 +352,11 @@ def window():
     events = queue.Queue()  # from the working threads to the window
     servers = Servers()
     state = {"card": "", "setup": "working", "servers": "", "trainer": "", "tailscale": {}, "public": "",
-             "token": "", "closing": False, "guide": None, "guided": False, "funnel_said": None}
+             "token": "", "closing": False, "guide": None, "guided": False,
+             # turning Funnel on: Tailscale is being waited on, the link it asks to have opened, whether it
+             # ended without that having been done, and what it said when it failed otherwise
+             "funnel_busy": False, "funnel_link": "", "funnel_left": False, "funnel_out": ""}
+    closing = threading.Event()  # set when the window closes: a wait on Tailscale ends with it
 
     def tell(line: str):
         events.put(("log", line))
@@ -470,7 +474,7 @@ def window():
         if state["guide"] is not None:
             return
         top = tk.Toplevel(root)
-        top.geometry("640x560")
+        top.geometry("640x620")
         intro = ttk.Label(top, wraplength=600, justify="left")
         intro.pack(fill="x", padx=14, pady=(12, 6))
         steps = []
@@ -487,13 +491,35 @@ def window():
             steps.append((mark, text, button))
         said = ttk.Label(top, wraplength=600, justify="left", foreground="#8a4b00")
         said.pack(fill="x", padx=14, pady=6)
+        # Tailscale's link, to open by hand or copy where no browser came up
+        link_row = ttk.Frame(top)
+        shown = tk.StringVar()
+        ttk.Entry(link_row, textvariable=shown, state="readonly").pack(side="left", fill="x", expand=True)
+        copy = ttk.Button(link_row)
+        copy.pack(side="left", padx=(6, 0))
+
+        def copy_link():
+            root.clipboard_clear()
+            root.clipboard_append(state["funnel_link"])
+
+        copy.configure(command=copy_link)
 
         def funnel():
+            # The first time on an account Tailscale prints a link and waits until Funnel has been allowed
+            # there, so it is listened to while it runs: the link is opened as soon as it is said, and the
+            # command is left to finish by itself once the person has agreed in the browser.
+            if state["funnel_busy"]:
+                if state["funnel_link"]:
+                    webbrowser.open(state["funnel_link"])  # the page again, for whoever closed it
+                return
+            state.update(funnel_busy=True, funnel_link="", funnel_left=False, funnel_out="")
+
             def work():
-                ok, out = pair_code.start_funnel(PORT)
-                link = next((word for word in out.split() if word.startswith("https://login.tailscale.com")), "")
-                events.put(("funnel", (ok, out, link)))
+                ok, out = pair_code.start_funnel(PORT, heard=lambda said: events.put(("funnel_said", said)),
+                                                 stop=closing)
+                events.put(("funnel", (ok, out)))
             threading.Thread(target=work, daemon=True).start()
+            repaint()
 
         steps[0][2].configure(command=lambda: webbrowser.open(TAILSCALE_DOWNLOAD))
         steps[2][2].configure(command=funnel)
@@ -517,11 +543,12 @@ def window():
                      "so that it stays connected when nobody is signed in to Windows.",
                      "2. 登录:点击任务栏时钟旁的 Tailscale 图标,选择 Log in。任何账号都可以(Google、Microsoft、GitHub 等)。"
                      "然后在它的菜单 Preferences 里勾选\"Run unattended\",这样没人登录 Windows 时它也保持连接。"), ""),
-                (say("3. Turn Funnel on for port 6006. The first time, Tailscale answers with a link that allows "
-                     "Funnel on your account: open it, agree, then press the button again.",
-                     "3. 为 6006 端口打开 Funnel。第一次时 Tailscale 会给出一个链接,用来在你的账号上允许 Funnel:"
-                     "打开它并同意,然后再点一次这个按钮。"),
-                 say("Turn Funnel on", "打开 Funnel")),
+                (say("3. Turn Funnel on for port 6006. The first time, Tailscale asks for Funnel to be allowed on "
+                     "your account: a page opens in your browser, agree there, and this step finishes by itself.",
+                     "3. 为 6006 端口打开 Funnel。第一次使用时,Tailscale 要你在账号上允许 Funnel:"
+                     "浏览器会打开一个网页,在那里点同意,这一步会自己完成。"),
+                 say("Open the page again", "重新打开网页") if state["funnel_busy"] and state["funnel_link"]
+                 else say("Turn Funnel on", "打开 Funnel")),
                 (say("4. The address is reached from outside" + (f": {tail.get('address')}" if tail.get("address") else "")
                      + ". This is checked by itself once the servers are running; a new address can take a few "
                      "minutes to work the first time.",
@@ -536,6 +563,29 @@ def window():
                     button.pack(anchor="w", pady=(4, 0))
                 else:
                     button.pack_forget()
+            steps[2][2].state(["disabled"] if state["funnel_busy"] and not state["funnel_link"] else ["!disabled"])
+            # Under the steps: Tailscale waiting to be allowed, or what it said when it did not work.
+            link = state["funnel_link"]
+            if state["funnel_busy"] and link:
+                said.configure(text=say(
+                    "Tailscale is waiting for Funnel to be allowed on your account. A page has been opened in your "
+                    "browser: agree there, and this step finishes by itself. If no page came up, open this link:",
+                    "Tailscale 正在等你在账号上允许 Funnel。浏览器里已经打开了一个网页:在那里点同意,这一步会自己完成。"
+                    "如果网页没有打开,请手动打开这个链接:"))
+            elif state["funnel_busy"]:
+                said.configure(text=say("Asking Tailscale…", "正在询问 Tailscale…"))
+            elif state["funnel_left"]:
+                said.configure(text=say(
+                    "Funnel has not been allowed on your account yet. Open this link, agree, then press the button "
+                    "again:", "账号上还没有允许 Funnel。打开这个链接并同意,然后再点一次按钮:"))
+            else:
+                said.configure(text=state["funnel_out"])
+            copy.configure(text=say("Copy", "复制"))
+            shown.set(link)
+            if link:
+                link_row.pack(fill="x", padx=14, pady=(0, 8))
+            else:
+                link_row.pack_forget()
 
         def closed():
             state["guide"] = None
@@ -543,7 +593,6 @@ def window():
 
         top.protocol("WM_DELETE_WINDOW", closed)
         state["guide"] = repaint
-        state["funnel_said"] = said
         repaint()
 
     guide_button.configure(command=open_guide)
@@ -659,13 +708,16 @@ def window():
                 elif kind == "failed":
                     state["setup"] = value
                     tell(value)
-                elif kind == "funnel":
-                    ok, out, link = value
-                    label = state.get("funnel_said")
-                    if label is not None and label.winfo_exists():
-                        label.configure(text=out[:600] if not ok or link else "")
-                    if link:
+                elif kind == "funnel_said":  # Tailscale has said more while it runs
+                    link = pair_code.funnel_link(value)
+                    if link and link != state["funnel_link"]:
+                        state["funnel_link"] = link
                         webbrowser.open(link)
+                elif kind == "funnel":  # it has ended
+                    ok, out = value
+                    link = "" if ok else pair_code.funnel_link(out)
+                    state.update(funnel_busy=False, funnel_link=link, funnel_left=bool(link),
+                                 funnel_out="" if ok or link else out[:600])
                 elif kind == "found":
                     state.update(value)
                     tail = state["tailscale"]
@@ -685,6 +737,7 @@ def window():
                 "A scene is being trained. Stop the servers and close?", "正在训练场景。要停止服务器并关闭吗?")):
             return
         state["closing"] = True
+        closing.set()
         servers.stop()
         root.destroy()
 
