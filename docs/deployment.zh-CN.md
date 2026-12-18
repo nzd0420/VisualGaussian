@@ -8,11 +8,12 @@ README 的"运行方法"在一台带显卡的电脑上启动两个服务。这�
 
 `darkroom-backend.exe` 做的就是下一节里手动做的事。它由 `.github/workflows/backend-exe.yml` 在 GitHub 的 Windows 机器上用 PyInstaller 从 `launcher/darkroom_backend.py` 构建,服务器的代码打在里面;打版本标签时会附到对应的 Release。在一台带 NVIDIA 显卡、驱动较新的电脑上双击它:
 
-1. **环境,只做一次。** 在 `%LOCALAPPDATA%\Darkroom` 里准备 Python 3.10 环境、CUDA 12.4 的 PyTorch 2.4.1、gsplat 1.5.3 和 README 里列的其它依赖:下载约 3 GB,占用约 6 GB。它从 GitHub 下载 [uv](https://github.com/astral-sh/uv) 来安装这些包,PyTorch 来自 download.pytorch.org,gsplat 的预编译包和 examples 文件夹、pycolmap 来自 GitHub。不需要编译,也不改动电脑上别的东西:删掉那个文件夹就全部移除。
-2. **服务。** 用它自己那份代码启动 `scripts/always_on.py run --no-update`:两个服务,停了会重新拉起,并让 Windows 不休眠。访问令牌在第一次启动时生成,留在那个文件夹里。关掉窗口,服务就停;勾选"开机自动启动"后每次登录都会打开它。
+1. **选一个文件夹,环境只装一次。** 第一次打开时它会问数据放在哪里,默认给出 `%LOCALAPPDATA%\Darkroom`:所有东西都放在这一个文件夹里,包括环境、收到的扫描、场景、日志和访问令牌。它在那里准备 Python 3.10 环境、CUDA 12.4 的 PyTorch 2.4.1、gsplat 1.5.3 和 README 里列的其它依赖:下载约 3 GB,占用约 6 GB。选的文件夹里已经有环境时直接使用。它从 GitHub 下载 [uv](https://github.com/astral-sh/uv) 来安装这些包,PyTorch 来自 download.pytorch.org,gsplat 的预编译包和 examples 文件夹、pycolmap 来自 GitHub。不需要编译;除了 `%LOCALAPPDATA%\Darkroom` 里的一个 `settings.json`(记着选了哪个文件夹、哪种语言),不改动电脑上别的东西:删掉那个文件夹,其余的就全部移除。
+2. **服务。** 用它自己那份代码启动 `scripts/always_on.py run --no-update`:两个服务,停了会重新拉起,并让 Windows 不休眠。访问令牌在第一次启动时生成,留在那个文件夹里。点窗口的关闭按钮时它会问是哪一种:关闭,服务就停;或者最小化到系统托盘,程序继续运行,图标在时钟旁边(点图标回到窗口,右键菜单里可以退出)。
 3. **Tailscale。** 窗口里的"Tailscale 配置教程"列出四步(安装、用自己的账号登录、为 6006 端口打开 Funnel、地址能从外部连通),每完成一步自动打勾,打开 Funnel 有一个按钮。地址是你自己的,重启后不变。
 4. **绑定。** "绑定头显"显示带着这个地址和令牌的二维码。头显 app 对所有电脑都是同一个,用相机读它。
 5. **面板。** "打开面板"在浏览器里打开后端自己的页面:头显正在做什么、训练中的场景(三维显示,带每张照片的拍摄位置)、训练的各项数字。窗口先向服务器要一个只能用一次的 key,再让浏览器带着它打开,所以不用输入令牌,令牌也不出现在任何地址里。页面在这台电脑上(`http://127.0.0.1:6006/dashboard.html`);从公网地址打开时和别的请求一样要令牌。它和训练用的是同一块显卡,所以只在有新内容时才重画,最多一秒一帧。
+6. **设置。** 开机自动启动;语言,十种里选一种,没选之前是英语;换一个文件夹存放数据(那里有环境就直接用,没有就在那里装;只把访问令牌带过去,所以头显不用重新绑定,旧文件夹里的东西留在原处);以及删除积累下来的东西:扫描和场景,或者缓存和日志。
 
 它不会自己更新:新版本就是一个新的 exe,环境和扫描过的东西都保留。如果 6006 端口上已经有一个不是它自己启动的后端,它不会去动,窗口里会说明:先把那个停掉(如果设置过开机启动,运行 `python scripts/always_on.py uninstall`)。
 

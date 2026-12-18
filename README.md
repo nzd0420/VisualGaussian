@@ -215,8 +215,8 @@ computer shows, and paired with another the same way, from its menu.
 **The quick way, on Windows.** `darkroom-backend.exe` is the backend as one program
 (`launcher/`; a GitHub workflow builds it, and a version's release carries it beside
 `darkroom.apk`). Double-click it on a computer with an NVIDIA card. The first time it
-downloads a Python environment of its own with PyTorch and gsplat (3 GB to download, 6 GB
-on disk, in `%LOCALAPPDATA%\Darkroom`). Then it starts both servers and keeps them
+asks for a folder to keep its files in and downloads a Python environment of its own
+there, with PyTorch and gsplat (3 GB to download, 6 GB on disk). Then it starts both servers and keeps them
 running, walks you through setting up [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
 with an account of your own, checks that the address is reached from outside, and shows
 the pairing code under "Pair a headset". Install `darkroom.apk` on the headset, open it,
@@ -318,6 +318,7 @@ app/                    the headset app, a Unity project
 launcher/
   darkroom_backend.py   the backend as one Windows program: environment, servers, Tailscale, pairing code
   ui.py                 how its window looks: the sidebar, cards and buttons it is built of
+  words.py              what it says in the languages besides English and Chinese
   darkroom.ico          its icon; make_icon.py draws it, and the app's with it
   headsets.png          the headsets on the window's home page; make_headsets.py puts it together
 server/

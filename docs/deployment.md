@@ -13,17 +13,22 @@ program, or by hand.
 GitHub's Windows machine), with the server's code inside it; a version tag's release
 carries it. On a computer with an NVIDIA card and a current driver, double-click it:
 
-1. **The environment, once.** In `%LOCALAPPDATA%\Darkroom` it makes a Python 3.10
-   environment with PyTorch 2.4.1 for CUDA 12.4, gsplat 1.5.3 and the other packages of
-   the README: 3 GB to download, 6 GB on disk. It fetches [uv](https://github.com/astral-sh/uv)
-   from its GitHub releases to install them, PyTorch from download.pytorch.org, and
-   gsplat's wheel and examples folder and pycolmap from GitHub. Nothing is
-   compiled, and nothing else on the computer is changed: deleting that folder removes it
-   all.
+1. **A folder, and the environment, once.** The first time, it asks where to keep its
+   files, offering `%LOCALAPPDATA%\Darkroom`: everything goes in that one folder, the
+   environment, the scans it receives, the scenes, the logs and the access token. There it
+   makes a Python 3.10 environment with PyTorch 2.4.1 for CUDA 12.4, gsplat 1.5.3 and the
+   other packages of the README: 3 GB to download, 6 GB on disk. An environment already
+   in the folder is used as it is. It fetches [uv](https://github.com/astral-sh/uv) from
+   its GitHub releases to install them, PyTorch from download.pytorch.org, and gsplat's
+   wheel and examples folder and pycolmap from GitHub. Nothing is compiled, and nothing
+   else on the computer is changed but `settings.json` in `%LOCALAPPDATA%\Darkroom`,
+   which says which folder and which language: deleting the folder removes the rest.
 2. **The servers.** It starts `scripts/always_on.py run --no-update` from its own copy of
    the code: both servers, started again when they stop, Windows kept awake. The access
-   token is made on the first start and stays in that folder. Closing the window stops the
-   servers; "Start with Windows" opens the program at every login.
+   token is made on the first start and stays in that folder. The window's close button
+   asks which is meant: closing, which stops the servers, or minimizing to the tray, where
+   the program goes on running with its icon by the clock (press the icon for the window;
+   its menu quits).
 3. **Tailscale.** The window's "Tailscale setup" lists the four steps (install, sign in
    with an account of your own, turn Funnel on for port 6006, the address answering from
    outside), ticks each as it is done, and turns Funnel on at a button. The address is
@@ -38,6 +43,11 @@ carries it. On a computer with an NVIDIA card and a current driver, double-click
    computer (`http://127.0.0.1:6006/dashboard.html`); through the public address it asks
    for the token like everything else. It draws on the same graphics card that trains,
    so it draws only when there is something new, a frame a second at the most.
+6. **Settings.** Starting with Windows at every login; the language, one of ten, English
+   until another is picked; another folder to keep everything in, where an environment
+   that is there is used and one is made otherwise (nothing is moved but the access
+   token, so a headset stays paired, and what is in the old folder stays in it); and
+   deleting what has piled up, the scans and scenes or the cache and logs.
 
 It does not update itself: a new version is a new exe, which keeps the environment and
 everything scanned. A backend already running on port 6006 that is not its own is left

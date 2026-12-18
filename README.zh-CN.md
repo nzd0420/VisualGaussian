@@ -112,7 +112,7 @@ Quest 3: app/ 里的原生 app (Unity)            一台带 NVIDIA 显卡的电�
 
 两样东西:后端,跑在一台带 NVIDIA 显卡的电脑上;app,装在 Quest 3 上。app 构建时不认识任何电脑:它通过看电脑上显示的二维码绑定到那台电脑,以后在菜单里用同样的办法换绑到另一台。
 
-**Windows 上的快捷办法。** `darkroom-backend.exe` 把后端做成了一个程序(`launcher/`;由 GitHub 工作流构建,每个版本的 Release 里和 `darkroom.apk` 放在一起)。在带 NVIDIA 显卡的电脑上双击它:第一次会下载它自己的 Python 环境、PyTorch 和 gsplat(下载约 3 GB,占用约 6 GB,放在 `%LOCALAPPDATA%\Darkroom`);之后它启动两个服务并保持运行,带你用自己的账号配置 [Tailscale Funnel](https://tailscale.com/kb/1223/funnel),检查地址能从外部连通,并在"绑定头显"里显示配对二维码。给头显装上 `darkroom.apk`,打开,看向二维码即可。
+**Windows 上的快捷办法。** `darkroom-backend.exe` 把后端做成了一个程序(`launcher/`;由 GitHub 工作流构建,每个版本的 Release 里和 `darkroom.apk` 放在一起)。在带 NVIDIA 显卡的电脑上双击它:第一次会让你选一个存放数据的文件夹,并在那里下载它自己的 Python 环境、PyTorch 和 gsplat(下载约 3 GB,占用约 6 GB);之后它启动两个服务并保持运行,带你用自己的账号配置 [Tailscale Funnel](https://tailscale.com/kb/1223/funnel),检查地址能从外部连通,并在"绑定头显"里显示配对二维码。给头显装上 `darkroom.apk`,打开,看向二维码即可。
 
 **手动搭后端。** 已在 Windows 11 + RTX 4060 笔记本显卡上跑通。gsplat 有 Python 3.10、PyTorch 2.4 的 Windows 预编译包,不需要编译:
 
@@ -188,6 +188,7 @@ app/                    头显 app,一个 Unity 工程
 launcher/
   darkroom_backend.py   把后端做成一个 Windows 程序:环境、服务、Tailscale、配对二维码
   ui.py                 它的窗口长什么样:侧边栏、卡片、按钮这些部件
+  words.py              它在中英文之外的几种语言里说的话
   darkroom.ico          它的图标;make_icon.py 画出来的,app 的图标也是它画
   headsets.png          窗口首页上的两款头显;make_headsets.py 合成的
 server/

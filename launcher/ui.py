@@ -12,8 +12,11 @@ its lines broken here (Words, lines).
 darkroom_backend.py's window() builds the window out of these.
 """
 import base64
+import collections
 import ctypes
+import os
 import struct
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 
@@ -22,11 +25,14 @@ OVER = "#3a3a40"  # a raised thing with the pointer on it
 TEXT, SOFT, FAINT = "#f5f5f5", "#a9a9af", "#74747c"
 ACCENT, ACCENT_OVER, ACCENT_DOWN, ON_ACCENT = "#26bbff", "#61cdff", "#1c9fdb", "#0b0b0f"
 GOOD, WAIT, BAD, IDLE = "#4ade80", "#fbbf24", "#f87171", "#5c5c64"
-LATIN, CHINESE, MONO, ICONS = "Segoe UI", "Microsoft YaHei UI", "Consolas", "Segoe MDL2 Assets"
+LATIN, MONO, ICONS = "Segoe UI", "Consolas", "Segoe MDL2 Assets"
+# The face for a language whose writing Segoe UI does not have; what Tk puts in its place is a
+# different face in every size.
+FACES = {"zh": "Microsoft YaHei UI", "zh-TW": "Microsoft JhengHei UI", "ja": "Yu Gothic UI", "ko": "Malgun Gothic"}
 
 # Signs from Windows' own icon font.
-HOME, CODE, GLOBE, LINES, PLAY, FOLDER, COPY, TICK, WORDS = (
-    "\uE80F", "\uED14", "\uE774", "\uE8FD", "\uE768", "\uED25", "\uE8C8", "\uE73E", "\uE8C1")
+HOME, CODE, GLOBE, LINES, PLAY, FOLDER, COPY, TICK, GEAR, DOWN = (
+    "\uE80F", "\uED14", "\uE774", "\uE8FD", "\uE768", "\uED25", "\uE8C8", "\uE73E", "\uE713", "\uE70D")
 
 SCALE = 1.0
 
@@ -87,11 +93,14 @@ def font(size: int, bold: bool = False, kind: str = "text"):
     return _fonts[key]
 
 
-def write_in(chinese: bool):
-    """Set the text in the family made for the language: Segoe UI has no Chinese, and
-    what Tk puts in its place is a different face in every size."""
+def family_of(language: str) -> str:
+    return FACES.get(language, LATIN)
+
+
+def write_in(language: str):
+    """Set all the text in the face for a language."""
     global _family
-    _family = CHINESE if chinese else LATIN
+    _family = family_of(language)
     _widths.clear()
     for (size, bold, kind), made in _fonts.items():
         if kind == "text":
@@ -332,13 +341,17 @@ class Button(tk.Canvas):
         "main": ((ACCENT, ACCENT_OVER, ACCENT_DOWN, ON_ACCENT), (RAISED, FAINT)),
         "plain": ((RAISED, OVER, LINE, TEXT), (LINE, FAINT)),
         "quiet": ((None, RAISED, LINE, SOFT), (None, FAINT)),
+        "danger": (("#4a2328", "#5f2b31", "#3a1b1f", "#ffb0b0"), (LINE, FAINT)),  # what cannot be undone
     }
 
-    def __init__(self, parent, kind: str = "plain", sign: str = "", behind: str = BG, command=None, small: bool = False):
+    def __init__(self, parent, kind: str = "plain", sign: str = "", behind: str = BG, command=None, small: bool = False,
+                 family: str = ""):
         super().__init__(parent, background=behind, highlightthickness=0, borderwidth=0)
         self.kind, self.sign, self.behind, self.command, self.small = kind, sign, behind, command, small
         self.words, self.enabled, self.over, self.down = "", True, False, False
-        self.made = font(9 if small else 10, True)
+        # In a face of its own when it is to stay as it is whatever language the rest is in.
+        self.made = tkfont.Font(family=family, size=9 if small else 10, weight="bold") if family else \
+            font(9 if small else 10, True)
         self.signs = font(9 if small else 10, False, "signs")
         self.bind("<Enter>", lambda event: self._pointer(over=True))
         self.bind("<Leave>", lambda event: self._pointer(over=False, down=False))
@@ -361,6 +374,11 @@ class Button(tk.Canvas):
     def enable(self, yes: bool = True):
         if bool(yes) != self.enabled:
             self.enabled = bool(yes)
+            self._draw()
+
+    def be(self, kind: str):
+        if kind != self.kind:
+            self.kind = kind
             self._draw()
 
     def invoke(self):
@@ -404,6 +422,7 @@ class Nav(tk.Canvas):
     def __init__(self, parent, sign: str, command=None):
         super().__init__(parent, background=SIDE, highlightthickness=0, borderwidth=0, height=px(42), cursor="hand2")
         self.sign, self.command, self.words, self.chosen, self.over, self.dot = sign, command, "", False, False, ""
+        self.enabled = True
         self.made, self.signs = font(10, True), font(11, False, "signs")
         self.bind("<Configure>", lambda event: self._draw())
         self.bind("<Enter>", lambda event: self._set(over=True))
@@ -411,8 +430,15 @@ class Nav(tk.Canvas):
         self.bind("<ButtonRelease-1>", lambda event: self.invoke())
 
     def invoke(self):
-        if self.command is not None:
+        if self.enabled and self.command is not None:
             self.command()
+
+    def enable(self, yes: bool = True):
+        """Whether its page can be gone to now."""
+        if bool(yes) != self.enabled:
+            self.enabled = bool(yes)
+            self.configure(cursor="hand2" if self.enabled else "arrow")
+            self._draw()
 
     def show(self, words=None, chosen=None, dot=None):
         before = (self.words, self.chosen, self.dot)
@@ -429,10 +455,10 @@ class Nav(tk.Canvas):
     def _draw(self):
         wide, high = self.winfo_width(), self.winfo_height()
         self.delete("all")
-        fill = RAISED if self.chosen else CARD if self.over else SIDE
+        fill = RAISED if self.chosen else CARD if self.over and self.enabled else SIDE
         if fill != SIDE:
             rounded(self, 0, 0, wide, high, px(8), fill, SIDE)
-        ink = TEXT if self.chosen or self.over else SOFT
+        ink = IDLE if not self.enabled else TEXT if self.chosen or self.over else SOFT
         self.create_text(px(16), high // 2 + px(1), text=self.sign, font=self.signs, fill=ink, anchor="w")
         self.create_text(px(46), high // 2 - px(1), text=self.words, font=self.made, fill=ink, anchor="w")
         if self.dot:
@@ -554,3 +580,278 @@ class Scroll(tk.Canvas):
         wide = self.winfo_width()
         rounded(self, px(2), int(top), wide - px(2), int(bottom), wide, OVER if self.over or self.held is not None else RAISED,
                 self.behind)
+
+
+class Choice(tk.Canvas):
+    """One line of a list that has dropped down (Dropdown)."""
+
+    def __init__(self, parent, words: str, made, chosen: bool, wide: int, command):
+        super().__init__(parent, background=RAISED, highlightthickness=0, borderwidth=0, width=wide, height=px(34),
+                         cursor="hand2")
+        self.words, self.made, self.chosen, self.command, self.over = words, made, chosen, command, False
+        self.kind, self.enabled = "choice", True
+        self.bind("<Enter>", lambda event: self._set(True))
+        self.bind("<Leave>", lambda event: self._set(False))
+        self.bind("<ButtonRelease-1>", lambda event: self.invoke())
+        self._draw()
+
+    def invoke(self):
+        self.command()
+
+    def _set(self, over: bool):
+        self.over = over
+        self._draw()
+
+    def _draw(self):
+        wide, high = int(self.cget("width")), int(self.cget("height"))
+        self.delete("all")
+        if self.over:
+            rounded(self, px(4), px(2), wide - px(4), high - px(2), px(6), OVER, RAISED)
+        self.create_text(px(16), high // 2 - px(1), text=self.words, font=self.made, anchor="w",
+                         fill=TEXT if self.chosen or self.over else SOFT)
+        if self.chosen:
+            self.create_text(wide - px(16), high // 2 + px(1), text=TICK, font=font(9, False, "signs"), fill=ACCENT, anchor="e")
+
+
+class Dropdown(tk.Canvas):
+    """One of several, said on a button; pressing it drops the list of them down to pick
+    from. `choices` are (what it stands for, its words, the face to set them in)."""
+
+    def __init__(self, parent, choices: list, behind: str = CARD, command=None, wide: float = 190):
+        self.wide, self.high = px(wide), px(34)
+        super().__init__(parent, background=behind, highlightthickness=0, borderwidth=0, width=self.wide,
+                         height=self.high, cursor="hand2")
+        self.choices, self.behind, self.command = choices, behind, command
+        self.value, self.over, self.list, self.shut_at = None, False, None, 0.0
+        self.faces = {value: tkfont.Font(family=face or LATIN, size=10, weight="bold") for value, _, face in choices}
+        self.bind("<Enter>", lambda event: self._set(True))
+        self.bind("<Leave>", lambda event: self._set(False))
+        self.bind("<ButtonRelease-1>", lambda event: self.invoke())
+        self._draw()
+
+    @property
+    def words(self) -> str:
+        return next((words for value, words, _ in self.choices if value == self.value), "")
+
+    def show(self, value):
+        if value != self.value:
+            self.value = value
+            self._draw()
+
+    def invoke(self):
+        """Drop the list down, under the button or, with no room there, over it."""
+        if self.list is not None or time.time() - self.shut_at < 0.25:  # the press that shut it is not one to open it
+            return
+        top = tk.Toplevel(self, background=LINE)
+        top.overrideredirect(True)
+        top.attributes("-topmost", True)
+        inside = tk.Frame(top, background=RAISED)
+        inside.pack(padx=1, pady=1)
+        tk.Frame(inside, background=RAISED, height=px(4)).pack()
+        for value, words, _ in self.choices:
+            Choice(inside, words, self.faces[value], value == self.value, self.wide - 2,
+                   command=lambda value=value: self._chosen(value)).pack()
+        tk.Frame(inside, background=RAISED, height=px(4)).pack()
+        top.update_idletasks()
+        x, y = self.winfo_rootx(), self.winfo_rooty() + self.high + px(4)
+        if y + top.winfo_reqheight() > self.winfo_screenheight() - px(56):
+            y = self.winfo_rooty() - top.winfo_reqheight() - px(4)
+        top.geometry(f"+{x}+{max(0, y)}")
+        top.bind("<FocusOut>", lambda event: self.shut())
+        top.bind("<Escape>", lambda event: self.shut())
+        top.focus_force()
+        self.list = top
+        self._draw()
+
+    def shut(self):
+        if self.list is not None:
+            self.list.destroy()
+            self.list, self.shut_at = None, time.time()
+            self._draw()
+
+    def _chosen(self, value):
+        self.shut()
+        if self.command is not None:
+            self.command(value)
+
+    def _set(self, over: bool):
+        self.over = over
+        self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        rounded(self, 0, 0, self.wide, self.high, px(8), OVER if self.over or self.list is not None else RAISED, self.behind)
+        if self.value in self.faces:
+            self.create_text(px(14), self.high // 2 - px(1), text=self.words, font=self.faces[self.value], fill=TEXT, anchor="w")
+        self.create_text(self.wide - px(14), self.high // 2 + px(1), text=DOWN, font=font(8, False, "signs"), fill=SOFT, anchor="e")
+
+
+class Tray:
+    """The program's icon in the corner of the taskbar by the clock, where a program that
+    goes on working with its window put away is looked for. Pressing it calls `opened`;
+    the other mouse button drops a list down, which `listed()` gives as (words, what to do).
+
+    Windows tells an icon there what happens to it by messages to a window, so one of its
+    own is made for that, never shown; Tk's loop passes the messages on like any others.
+    They arrive in the middle of Tk's own waiting for events, where nothing of Tk's may be
+    called: tkinter loses its place and the program ends. So what was asked for is only
+    noted (wanted), and a timer of the window's own takes it up a moment later (_look).
+    `there` says whether Windows took the icon: where it did not, there is no corner to go to.
+    """
+
+    TOLD = 0x8001  # the message Windows sends for the icon
+
+    def __init__(self, root, icon, tip: str, opened, listed):
+        self.root, self.opened, self.listed, self.there = root, opened, listed, False
+        self.wanted = collections.deque()
+        try:
+            self._make(str(icon), tip)
+        except (AttributeError, OSError, ValueError):
+            self.there = False
+        if self.there:
+            root.after(150, self._look)
+
+    def _look(self):
+        while self.wanted:
+            self.wanted.popleft()()
+        try:
+            if self.there:
+                self.root.after(150, self._look)
+        except tk.TclError:
+            pass  # the window has gone
+
+    def _make(self, icon: str, tip: str):
+        from ctypes import wintypes
+        user, shell, kernel = ctypes.windll.user32, ctypes.windll.shell32, ctypes.windll.kernel32
+        answer = ctypes.c_ssize_t
+        heard = ctypes.WINFUNCTYPE(answer, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+        class Kind(ctypes.Structure):  # WNDCLASSW
+            _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", heard), ("cbClsExtra", ctypes.c_int),
+                        ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                        ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+                        ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+
+        class Icon(ctypes.Structure):  # NOTIFYICONDATAW
+            _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT),
+                        ("uFlags", wintypes.UINT), ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON),
+                        ("szTip", wintypes.WCHAR * 128), ("dwState", wintypes.DWORD), ("dwStateMask", wintypes.DWORD),
+                        ("szInfo", wintypes.WCHAR * 256), ("uVersion", wintypes.UINT), ("szInfoTitle", wintypes.WCHAR * 64),
+                        ("dwInfoFlags", wintypes.DWORD), ("guidItem", ctypes.c_byte * 16), ("hBalloonIcon", wintypes.HICON)]
+
+        user.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user.DefWindowProcW.restype = answer
+        user.RegisterClassW.argtypes = [ctypes.POINTER(Kind)]
+        user.RegisterClassW.restype = wintypes.ATOM
+        user.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int,
+                                         ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU,
+                                         wintypes.HINSTANCE, wintypes.LPVOID]
+        user.CreateWindowExW.restype = wintypes.HWND
+        user.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        user.LoadImageW.restype = wintypes.HANDLE
+        user.DestroyWindow.argtypes = [wintypes.HWND]
+        user.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user.CreatePopupMenu.restype = wintypes.HMENU
+        user.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+        user.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                        wintypes.HWND, ctypes.c_void_p]
+        user.DestroyMenu.argtypes = [wintypes.HMENU]
+        kernel.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel.GetModuleHandleW.restype = wintypes.HMODULE
+        shell.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(Icon)]
+
+        self._heard = heard(self._hear)  # kept: Windows calls it for as long as the window is there
+        ours, name = kernel.GetModuleHandleW(None), f"DarkroomBackendTray{os.getpid()}"
+        kind = Kind()
+        kind.lpfnWndProc, kind.hInstance, kind.lpszClassName = self._heard, ours, name
+        if not user.RegisterClassW(ctypes.byref(kind)):
+            raise OSError("no window class")
+        # A window of its own for the messages: never shown, and with no button in the taskbar (a tool window).
+        self.handle = user.CreateWindowExW(0x80, name, name, 0x80000000, 0, 0, 0, 0, None, None, ours, None)
+        if not self.handle:
+            raise OSError("no window")
+        small = user.GetSystemMetrics(49)
+        self.data = Icon()
+        self.data.cbSize, self.data.hWnd, self.data.uID = ctypes.sizeof(Icon), self.handle, 1
+        self.data.uFlags, self.data.uCallbackMessage = 1 | 2 | 4, self.TOLD  # it tells us, it has a picture and a name
+        self.data.hIcon = user.LoadImageW(None, icon, 1, small, small, 0x10)
+        self.data.szTip = tip[:127]
+        self.there = bool(shell.Shell_NotifyIconW(0, ctypes.byref(self.data)))
+
+    def _hear(self, handle, message, first, second):
+        if message == self.TOLD:
+            if second in (0x0202, 0x0203):  # the left button let go, or pressed twice
+                self.wanted.append(self.opened)
+            elif second == 0x0205:          # the right button let go
+                self.wanted.append(self._list)
+            return 0
+        return ctypes.windll.user32.DefWindowProcW(handle, message, first, second)
+
+    def _list(self):
+        """Windows' own list at the pointer, as every icon in that corner has."""
+        from ctypes import wintypes
+        user, items = ctypes.windll.user32, self.listed()
+        menu = user.CreatePopupMenu()
+        for number, (words, _) in enumerate(items, 1):
+            user.AppendMenuW(menu, 0, number, words)
+        at = wintypes.POINT()
+        user.GetCursorPos(ctypes.byref(at))
+        user.SetForegroundWindow(self.handle)  # or the list stays up when something else is pressed
+        picked = user.TrackPopupMenu(menu, 0x0100 | 0x0020, at.x, at.y, 0, self.handle, None)  # tell us which; above the pointer
+        user.DestroyMenu(menu)
+        if picked:
+            items[picked - 1][1]()
+
+    def remove(self):
+        if self.there:
+            self.there = False
+            ctypes.windll.shell32.Shell_NotifyIconW(2, ctypes.byref(self.data))
+            ctypes.windll.user32.DestroyWindow(self.handle)
+
+
+def ask(root, title: str, message: str, choices: list, wide: float = 420):
+    """A question in a small window of the same look, over the main one, which waits for the
+    answer. `choices` are (words, kind of button, what it answers), left to right; Enter
+    takes the first, and Escape or closing the small window answers None."""
+    if root.state() != "normal":
+        root.deiconify()  # a question shows with the window it is asked over, not without it
+    top = tk.Toplevel(root, background=BG)
+    top.withdraw()
+    top.title(root.title())
+    top.transient(root)
+    top.resizable(False, False)
+    answer = []
+    inside = tk.Frame(top, background=BG)
+    inside.pack(padx=px(28), pady=(px(24), px(22)))
+    heading = Words(inside, 14, bold=True)
+    heading.fit(px(wide))
+    heading.say(title)
+    heading.pack(anchor="w")
+    body = Words(inside, 10, SOFT)
+    body.fit(px(wide))
+    body.say(message)
+    body.pack(anchor="w", pady=(px(10), px(24)))
+    tk.Frame(inside, background=BG, width=px(wide), height=1).pack()  # as wide as the words may be
+    buttons = tk.Frame(inside, background=BG)
+    buttons.pack(anchor="e")
+
+    def choose(value):
+        answer.append(value)
+        top.destroy()
+
+    for index, (words, kind, value) in enumerate(choices):
+        made = Button(buttons, kind, behind=BG, command=lambda value=value: choose(value))
+        made.say(words)
+        made.pack(side="left", padx=(px(8) if index else 0, 0))
+    top.bind("<Return>", lambda event: choose(choices[0][2]))
+    top.bind("<Escape>", lambda event: top.destroy())
+    top.update_idletasks()
+    x = root.winfo_rootx() + (root.winfo_width() - top.winfo_reqwidth()) // 2
+    y = root.winfo_rooty() + (root.winfo_height() - top.winfo_reqheight()) // 3
+    top.geometry(f"+{max(0, x)}+{max(0, y)}")
+    top.deiconify()
+    dark_title(top)
+    top.grab_set()
+    top.focus_force()
+    root.wait_window(top)
+    return answer[0] if answer else None

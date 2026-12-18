@@ -31,6 +31,8 @@ jobs:
           python-version: "3.11"
       - name: Install what the build needs
         run: pip install pyinstaller segno
+      - name: Check that every language has all the window says
+        run: python launcher/words.py
       - name: Gather the server's code, which travels inside the exe
         shell: pwsh
         run: |
