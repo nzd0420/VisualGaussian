@@ -20,6 +20,13 @@ The licenses below apply to the identified third-party components and the code a
 | --- | --- | --- |
 | [ZXing.Net 0.16.11](https://github.com/micjahn/ZXing.Net) | `app/Assets/Plugins/zxing.dll`, the netstandard2.0 build from its NuGet package, unmodified: reads the pairing QR code | [Apache-2.0](app/Assets/Plugins/zxing-LICENSE.txt); [notice](app/Assets/Plugins/zxing-NOTICE.txt) |
 
+## Pictures of products
+
+| Product | Included portion | Whose it is |
+| --- | --- | --- |
+| Meta Quest 3 | In `launcher/headsets.png`, shown on the home page of Darkroom Backend's window: Meta's own picture of the headset ("Right quarter view of Meta Quest 3 512GB", from [its page on meta.com](https://www.meta.com/quest/quest-3/)), made smaller, turned and given a shadow by `launcher/make_headsets.py` | The picture is Meta's, and Meta Quest is its trademark. It is here to say which headset is meant; no licence to it is given by this project, and Meta has no part in it. |
+| PICO Space Pro | In the same file: the headset from PICO's picture of its split design on [its page on picoxr.com](https://www.picoxr.com/cn/products/pico-space-pro), cut out of its background, made smaller and turned by the same script | The picture is PICO's, and PICO is its trademark. It is here to say which headset is meant; no licence to it is given by this project, and PICO has no part in it. |
+
 ## Adapted source code
 
 | Upstream | Darkroom files and changes | License and copyright notice |

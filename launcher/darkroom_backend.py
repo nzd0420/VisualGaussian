@@ -52,7 +52,11 @@ import pair_code  # noqa: E402
 
 # The program's icon (make_icon.py draws it): the exe has it from the build, and the
 # windows wear it too, in place of Tk's own.
-ICON = (Path(getattr(sys, "_MEIPASS", "")) if FROZEN else Path(__file__).resolve().parent) / "darkroom.ico"
+ART = Path(getattr(sys, "_MEIPASS", "")) if FROZEN else Path(__file__).resolve().parent
+ICON = ART / "darkroom.ico"
+# The picture of the headsets on the window's home page, as make_headsets.py lays it out:
+# several widths side by side, each in the same shape.
+HEADSETS, HEADSET_WIDTHS, HEADSET_SHAPE = ART / "headsets.png", (300, 375, 450, 600), (25, 16)
 
 HOME = Path(os.environ.get("DARKROOM_HOME") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Darkroom")
 APP = HOME / "app"          # the server's code, and what it keeps: scans, scenes, logs
@@ -339,20 +343,32 @@ def set_startup(on: bool):
 
 def window():
     import tkinter as tk
-    from tkinter import messagebox, ttk
+    from tkinter import messagebox
 
+    import ui  # how it looks: launcher/ui.py
+
+    ui.crisp()
     root = tk.Tk()
     root.title("Darkroom Backend")
     try:
-        root.iconbitmap(default=str(ICON))  # for this window and those it opens
+        root.iconbitmap(default=str(ICON))  # for this window and what it opens
     except tk.TclError:
         pass
-    root.geometry("780x640")
-    root.minsize(640, 520)
+    ui.start(root)
+    ui.write_in(CHINESE)
+    px = ui.px
+    root.configure(background=ui.BG)
+    wide = min(px(1080), root.winfo_screenwidth() - px(60))
+    high = min(px(730), root.winfo_screenheight() - px(100))
+    root.geometry(f"{wide}x{high}")
+    root.minsize(min(px(980), wide), min(px(680), high))
+    ui.dark_title(root)
     events = queue.Queue()  # from the working threads to the window
     servers = Servers()
     state = {"card": "", "setup": "working", "servers": "", "trainer": "", "tailscale": {}, "public": "",
-             "token": "", "closing": False, "guide": None, "guided": False,
+             "token": "", "closing": False, "guided": False,
+             # the page showing, the newest line of the log, and what the pairing code on show was made from
+             "page": "home", "last": "", "code": None, "undrawn": "",
              # turning Funnel on: Tailscale is being waited on, the link it asks to have opened, whether it
              # ended without that having been done, and what it said when it failed otherwise
              "funnel_busy": False, "funnel_link": "", "funnel_left": False, "funnel_out": ""}
@@ -361,62 +377,236 @@ def window():
     def tell(line: str):
         events.put(("log", line))
 
-    # ---- layout
-    pad = {"padx": 12, "pady": 4}
-    head = ttk.Frame(root)
-    head.pack(fill="x", **pad)
-    title = ttk.Label(head, text="Darkroom Backend " + VERSION, font=("Segoe UI", 15, "bold"))
-    title.pack(side="left")
-    language = ttk.Button(head, width=8)
-    language.pack(side="right")
+    # ---- the sidebar: the program's name, its pages, and what holds whichever page is showing
+    side = tk.Frame(root, background=ui.SIDE, width=px(244))
+    side.pack(side="left", fill="y")
+    side.pack_propagate(False)
+    brand = tk.Frame(side, background=ui.SIDE)
+    brand.pack(fill="x", padx=px(20), pady=(px(24), px(22)))
+    small_icon = ui.picture(ICON, px(38), ui.SIDE)
+    if small_icon is not None:
+        tk.Label(brand, image=small_icon, background=ui.SIDE, borderwidth=0).pack(side="left", padx=(0, px(12)))
+    name = tk.Frame(brand, background=ui.SIDE)
+    name.pack(side="left")
+    ui.Words(name, 13, bold=True, text="Darkroom").pack(anchor="w")
+    ui.Words(name, 9, ui.SOFT, text="Backend " + VERSION).pack(anchor="w")
 
-    rows = ttk.Frame(root)
-    rows.pack(fill="x", **pad)
-    rows.columnconfigure(2, weight=1)
+    nav = {}
+    for key, sign in (("home", ui.HOME), ("pair", ui.CODE), ("tailscale", ui.GLOBE), ("log", ui.LINES)):
+        nav[key] = ui.Nav(side, sign, command=lambda key=key: go(key))
+        nav[key].pack(fill="x", padx=px(12), pady=px(2))
+
+    foot = tk.Frame(side, background=ui.SIDE)
+    foot.pack(side="bottom", fill="x", padx=px(20), pady=(0, px(20)))
+    startup_row = tk.Frame(foot, background=ui.SIDE)
+    startup_row.pack(fill="x")
+    startup_label = ui.Words(startup_row, 9, ui.SOFT)
+    startup_label.pack(side="left")
+    ui.Switch(startup_row, STARTUP.is_file(), ui.SIDE, command=set_startup).pack(side="right")
+    language = ui.Button(foot, "plain", ui.WORDS, behind=ui.SIDE, small=True)
+    language.pack(anchor="w", pady=(px(14), 0))
+
+    # ---- the pages, one showing at a time
+    main = tk.Frame(root, background=ui.BG)
+    main.pack(side="left", fill="both", expand=True)
+    pages, titles = {}, {}
+
+    def page(key: str):
+        pages[key] = tk.Frame(main, background=ui.BG)
+        head = tk.Frame(pages[key], background=ui.BG)
+        head.pack(fill="x", pady=(0, px(18)))
+        titles[key] = ui.Words(head, 20, bold=True)
+        titles[key].pack(side="left")
+        return pages[key], head
+
+    # home: where things stand, and the two things there are to do
+    home, _ = page("home")
+    hero = ui.Card(home, pad=28)
+    hero.pack(fill="x")
+    hero.body.columnconfigure(0, weight=1)
+    told = tk.Frame(hero.body, background=ui.CARD)
+    told.grid(row=0, column=0, sticky="ew")
+    headsets = ui.one_of(HEADSETS, px(300), HEADSET_WIDTHS, *HEADSET_SHAPE)  # the headsets it is for
+    if headsets is not None:
+        sets = tk.Frame(hero.body, background=ui.CARD)
+        sets.grid(row=0, column=1, padx=(px(12), 0))
+        tk.Label(sets, image=headsets, background=ui.CARD, borderwidth=0).pack()
+    caption = ui.Words(told, 9, ui.FAINT, bold=True, text="DARKROOM BACKEND " + VERSION)
+    caption.pack(fill="x")
+    headline = ui.Words(told, 22, bold=True)
+    headline.pack(fill="x", pady=(px(6), px(4)))
+    under = ui.Words(told, 10, ui.SOFT)
+    under.pack(fill="x")
+    ui.wrap(headline, told)
+    ui.wrap(under, told)
+    acts = tk.Frame(told, background=ui.CARD)
+    acts.pack(anchor="w", pady=(px(22), 0))
+    page_button = ui.Button(acts, "main", ui.PLAY, behind=ui.CARD)
+    page_button.pack(side="left")
+    pair_button = ui.Button(acts, "plain", behind=ui.CARD, command=lambda: go("pair"))
+    pair_button.pack(side="left", padx=(px(10), 0))
+    more_button = ui.Button(acts, "quiet", behind=ui.CARD)
+
+    status_title = ui.Words(home, 12, bold=True)
+    status_title.pack(fill="x", pady=(px(24), px(10)))
+    tiles = tk.Frame(home, background=ui.BG)
+    tiles.pack(fill="x")
     labels, values, dots = {}, {}, {}
     for index, key in enumerate(("card", "setup", "servers", "public")):
-        dots[key] = tk.Label(rows, text="●", fg="#999999", font=("Segoe UI", 12))
-        dots[key].grid(row=index, column=0, sticky="w")
-        labels[key] = ttk.Label(rows, font=("Segoe UI", 10, "bold"))
-        labels[key].grid(row=index, column=1, sticky="w", padx=(4, 12))
-        values[key] = ttk.Label(rows, wraplength=520, justify="left")
-        values[key].grid(row=index, column=2, sticky="w")
+        tiles.columnconfigure(index % 2, weight=1, uniform="tile")
+        tile = ui.Card(tiles, pad=18)
+        tile.grid(row=index // 2, column=index % 2, sticky="nsew", pady=(0, px(12)),
+                  padx=(0, px(6)) if index % 2 == 0 else (px(6), 0))
+        top = tk.Frame(tile.body, background=ui.CARD)
+        top.pack(fill="x")
+        dots[key] = ui.Dot(top)
+        dots[key].pack(side="left")
+        labels[key] = ui.Words(top, 9, ui.SOFT, bold=True)
+        labels[key].pack(side="left", padx=(px(8), 0))
+        values[key] = ui.Words(tile.body, 11)
+        values[key].pack(fill="x", pady=(px(8), 0))
+        ui.wrap(values[key], tile.body)
+    hint = ui.Words(home, 9, ui.FAINT)
+    hint.pack(fill="x", pady=(px(4), 0))
+    ui.wrap(hint, home)
 
-    buttons = ttk.Frame(root)
-    buttons.pack(fill="x", **pad)
-    page_button = ttk.Button(buttons)
-    page_button.pack(side="left")
-    pair_button = ttk.Button(buttons)
-    pair_button.pack(side="left", padx=(8, 0))
-    guide_button = ttk.Button(buttons)
-    guide_button.pack(side="left", padx=8)
-    logs_button = ttk.Button(buttons)
-    logs_button.pack(side="left")
-    startup = tk.BooleanVar(value=STARTUP.is_file())
-    startup_box = ttk.Checkbutton(buttons, variable=startup, command=lambda: set_startup(startup.get()))
-    startup_box.pack(side="right")
+    # pairing: the code a headset reads, when there is an address for it to hold
+    pair, _ = page("pair")
+    pairing = ui.Card(pair, pad=28)
+    pairing.pack(fill="x")
+    pairing.body.columnconfigure(1, weight=1)
+    code_shown = tk.Canvas(pairing.body, background=ui.CARD, highlightthickness=0, borderwidth=0, width=1, height=1)
+    pair_told = tk.Frame(pairing.body, background=ui.CARD)
+    pair_told.grid(row=0, column=1, sticky="nsew")
+    pair_head = ui.Words(pair_told, 15, bold=True)
+    pair_head.pack(fill="x")
+    pair_how = ui.Words(pair_told, 10, ui.SOFT)
+    pair_how.pack(fill="x", pady=(px(10), 0))
+    pair_warning = ui.Words(pair_told, 10, ui.WAIT)
+    pair_warning.pack(fill="x", pady=(px(14), 0))
+    for label in (pair_head, pair_how, pair_warning):
+        ui.wrap(label, pair_told)
+    pair_more = ui.Button(pair_told, "main", behind=ui.CARD, command=lambda: go("tailscale"))
 
-    hint = ttk.Label(root, wraplength=740, justify="left", foreground="#555555")
-    hint.pack(fill="x", **pad)
-    log = tk.Text(root, height=12, state="disabled", wrap="word", font=("Consolas", 9), background="#f4f4f4")
-    log.pack(fill="both", expand=True, padx=12, pady=(4, 12))
+    # Tailscale: the four steps to an address of its own, ticked as they are done
+    setup, _ = page("tailscale")
+    intro = ui.Words(setup, 10, ui.SOFT)
+    intro.pack(fill="x", pady=(0, px(16)))
+    ui.wrap(intro, setup)
+    listed = ui.Card(setup, pad=10)
+    listed.pack(fill="x")
+    steps = []
+    for index in range(4):
+        if index:
+            tk.Frame(listed.body, background=ui.LINE, height=1).pack(fill="x", padx=px(12))
+        row = tk.Frame(listed.body, background=ui.CARD)
+        row.pack(fill="x", padx=px(12), pady=px(12))
+        mark = ui.Step(row, index + 1)
+        mark.pack(side="left", anchor="n")
+        body = tk.Frame(row, background=ui.CARD)
+        body.pack(side="left", fill="x", expand=True, padx=(px(14), 0))
+        text = ui.Words(body, 10)
+        text.pack(fill="x")
+        ui.wrap(text, body)
+        steps.append((mark, text, ui.Button(body, "main" if index == 2 else "plain", behind=ui.CARD, small=True)))
+    said = ui.Words(setup, 10, ui.WAIT)
+    said.pack(fill="x", pady=(px(14), px(8)))
+    ui.wrap(said, setup)
+    # Tailscale's link, to open by hand or copy where no browser came up
+    link_row = tk.Frame(setup, background=ui.BG)
+    shown = tk.StringVar()
+    field = tk.Frame(link_row, background=ui.RAISED)
+    field.pack(side="left", fill="x", expand=True)
+    tk.Entry(field, textvariable=shown, state="readonly", readonlybackground=ui.RAISED, foreground=ui.TEXT,
+             borderwidth=0, highlightthickness=0, font=(ui.MONO, 10), selectbackground=ui.ACCENT,
+             selectforeground=ui.ON_ACCENT).pack(fill="x", padx=px(10), pady=px(7))
+    copy = ui.Button(link_row, "plain", ui.COPY, small=True)
+    copy.pack(side="left", padx=(px(8), 0))
+
+    # the log: what the set-up says as it goes
+    logs, logs_head = page("log")
+    logs_button = ui.Button(logs_head, "plain", ui.FOLDER,
+                            command=lambda: os.startfile(APP / "logs") if (APP / "logs").is_dir() else None)  # noqa: S606
+    logs_button.pack(side="right")
+    console = ui.Card(logs, pad=14, stretch=True)
+    console.pack(fill="both", expand=True)
+    log = tk.Text(console.body, state="disabled", wrap="word", font=(ui.MONO, 9), background=ui.CARD,
+                  foreground="#c9c9cf", borderwidth=0, highlightthickness=0, padx=px(4), pady=px(2),
+                  selectbackground=ui.ACCENT, selectforeground=ui.ON_ACCENT, cursor="arrow")
+    bar = ui.Scroll(console.body, log.yview)
+    log.configure(yscrollcommand=bar.set)
+    bar.pack(side="right", fill="y")
+    log.pack(side="left", fill="both", expand=True)
+
+    def go(key: str):
+        """Show a page."""
+        state["page"] = key
+        for name, frame in pages.items():
+            if name == key:
+                frame.pack(fill="both", expand=True, padx=px(36), pady=(px(26), px(22)))
+            else:
+                frame.pack_forget()
+        paint()
 
     def colour(key: str, how: str):
-        dots[key].configure(fg={"ok": "#1a9c3b", "wait": "#d08a00", "bad": "#c62828"}.get(how, "#999999"))
+        dots[key].show({"ok": ui.GOOD, "wait": ui.WAIT, "bad": ui.BAD}.get(how, ui.IDLE))
 
     def paint():
         """Everything the window says, from `state`, in the language chosen."""
-        language.configure(text="中文" if not CHINESE else "English")
-        labels["card"].configure(text=say("Graphics card", "显卡"))
-        labels["setup"].configure(text=say("Environment", "运行环境"))
-        labels["servers"].configure(text=say("Servers", "服务器"))
-        labels["public"].configure(text=say("Public address", "公网地址"))
-        page_button.configure(text=say("Open the dashboard", "打开面板"))
-        pair_button.configure(text=say("Pair a headset", "绑定头显"))
-        guide_button.configure(text=say("Tailscale setup", "Tailscale 配置教程"))
-        logs_button.configure(text=say("Open the logs folder", "打开日志文件夹"))
-        startup_box.configure(text=say("Start with Windows", "开机自动启动"))
-        hint.configure(text=say(
+        setup_is, tail = state["setup"], state["tailscale"]
+        up, reached = state["servers"] == "up", state["public"] == "ok"
+        why = (say("Tailscale is not installed: see the setup", "尚未安装 Tailscale,见配置教程") if not tail.get("installed")
+               else say("Tailscale is not signed in: see the setup", "Tailscale 尚未登录,见配置教程") if not tail.get("signed_in")
+               else say("Funnel is not on yet: see the setup", "Funnel 尚未打开,见配置教程") if not tail.get("funnel")
+               else state["public"] or say("checking...", "检查中…"))
+
+        for key, text in (("home", say("Home", "概览")), ("pair", say("Pair a headset", "绑定头显")),
+                          ("tailscale", say("Tailscale setup", "Tailscale 配置教程")), ("log", say("Log", "日志"))):
+            nav[key].show(text, chosen=state["page"] == key)
+            titles[key].say(text)
+        nav["tailscale"].show(dot=ui.WAIT if up and not reached else "")
+        nav["log"].show(dot=ui.BAD if setup_is not in ("working", "ready") else "")
+        startup_label.say(say("Start with Windows", "开机自动启动"))
+        language.say("中文" if not CHINESE else "English")
+
+        # home: one line for where things stand, and what there is to do about it
+        more = None
+        if setup_is == "working":
+            head = say("Getting ready", "正在准备")
+            below = state["last"] or say("Making the environment: the log has each step.", "正在准备运行环境,每一步都记在日志里。")
+            more = (say("See the log", "查看日志"), "log")
+        elif setup_is != "ready":
+            head, below = say("Something is in the way", "出了点问题"), setup_is
+            more = (say("See the log", "查看日志"), "log")
+        elif not up:
+            head, below = say("Starting the servers", "正在启动服务器"), state["servers"] or say("not started yet", "尚未启动")
+        elif not reached:
+            head, below = say("One step left: a public address", "还差一步:公网地址"), why
+            more = (say("Tailscale setup", "Tailscale 配置教程"), "tailscale")
+        else:
+            head = {"loading": say("Loading a scan", "正在载入扫描"), "training": say("Training a scene", "正在训练场景"),
+                    "done": say("A scene has been trained", "一个场景已训练完")}.get(
+                        state["trainer"], say("Ready for a headset", "可以连接头显了"))
+            below = say(f"Reached from outside at {tail.get('address', '')}", f"已从外部连通:{tail.get('address', '')}")
+        headline.say(head)
+        under.say(below)
+        page_button.say(say("Open the dashboard", "打开面板"))
+        page_button.enable(up)
+        pair_button.say(say("Pair a headset", "绑定头显"))
+        pair_button.enable(reached and bool(state["token"]))
+        if more is None:
+            more_button.pack_forget()
+        else:
+            more_button.say(more[0])
+            more_button.command = lambda where=more[1]: go(where)
+            more_button.pack(side="left", padx=(px(6), 0))
+
+        status_title.say(say("Status", "状态"))
+        labels["card"].say(say("Graphics card", "显卡"))
+        labels["setup"].say(say("Environment", "运行环境"))
+        labels["servers"].say(say("Servers", "服务器"))
+        labels["public"].say(say("Public address", "公网地址"))
+        hint.say(say(
             "Leave this window open while you use the headset: closing it stops the servers. "
             "The headset app is the same for every computer: it learns this one from the QR code under "
             "\"Pair a headset\". The dashboard opens in your browser and shows what the headset is doing "
@@ -425,201 +615,196 @@ def window():
             "它通过\"绑定头显\"里的二维码认识这台电脑。面板会在浏览器里打开,显示头显正在做什么,"
             "以及场景训练的实时画面。"))
 
-        values["card"].configure(text=state["card"] or say("looking...", "检测中…"))
+        values["card"].say(state["card"] or say("looking...", "检测中…"))
         colour("card", "ok" if state["card"] else "wait")
 
-        setup = state["setup"]
-        values["setup"].configure(text={"working": say("being made: see below", "正在准备,进度见下方"),
-                                        "ready": say("ready", "已就绪")}.get(setup, setup))
-        colour("setup", "ok" if setup == "ready" else "wait" if setup == "working" else "bad")
+        values["setup"].say({"working": say("being made: see the log", "正在准备,进度见日志"),
+                                        "ready": say("ready", "已就绪")}.get(setup_is, setup_is))
+        colour("setup", "ok" if setup_is == "ready" else "wait" if setup_is == "working" else "bad")
 
-        if state["servers"] == "up":
+        if up:
             trainer = state["trainer"]
-            words = {"idle": say("running, waiting for a scan", "运行中,等待扫描"),
-                     "loading": say("running: a scan is being loaded", "运行中:正在载入扫描"),
-                     "training": say("running: training a scene", "运行中:正在训练场景"),
-                     "done": say("running: a scene has been trained", "运行中:一个场景已训练完")}
-            values["servers"].configure(text=words.get(trainer, say("running", "运行中")))
+            running = {"idle": say("running, waiting for a scan", "运行中,等待扫描"),
+                       "loading": say("running: a scan is being loaded", "运行中:正在载入扫描"),
+                       "training": say("running: training a scene", "运行中:正在训练场景"),
+                       "done": say("running: a scene has been trained", "运行中:一个场景已训练完")}
+            values["servers"].say(running.get(trainer, say("running", "运行中")))
             colour("servers", "ok")
         else:
-            values["servers"].configure(text=state["servers"] or say("not started yet", "尚未启动"))
-            colour("servers", "wait" if setup in ("working", "ready") else "bad")
+            values["servers"].say(state["servers"] or say("not started yet", "尚未启动"))
+            colour("servers", "wait" if setup_is in ("working", "ready") else "bad")
 
-        tail = state["tailscale"]
-        if state["public"] == "ok":
-            values["public"].configure(text=say(f"{tail.get('address', '')}  (reached from outside)",
+        if reached:
+            values["public"].say(say(f"{tail.get('address', '')}  (reached from outside)",
                                                 f"{tail.get('address', '')}  (已从外部连通)"))
             colour("public", "ok")
         else:
-            why = (say("Tailscale is not installed: see the setup", "尚未安装 Tailscale,见配置教程") if not tail.get("installed")
-                   else say("Tailscale is not signed in: see the setup", "Tailscale 尚未登录,见配置教程") if not tail.get("signed_in")
-                   else say("Funnel is not on yet: see the setup", "Funnel 尚未打开,见配置教程") if not tail.get("funnel")
-                   else state["public"] or say("checking...", "检查中…"))
-            values["public"].configure(text=why)
+            values["public"].say(why)
             colour("public", "wait" if tail.get("funnel") else "bad")
-        pair_button.state(["!disabled"] if state["public"] == "ok" and state["token"] else ["disabled"])
-        page_button.state(["!disabled"] if state["servers"] == "up" else ["disabled"])
-        if state["guide"] is not None:
-            state["guide"]()
+
+        paint_pairing(up, reached, why)
+        paint_setup()
+        logs_button.say(say("Open the logs folder", "打开日志文件夹"))
+
+    def paint_pairing(up: bool, reached: bool, why: str):
+        """The pairing code, only while its page is the one showing and there is an
+        address for it to hold; otherwise what is still missing."""
+        tail = state["tailscale"]
+        if reached and state["token"] and state["page"] == "pair":
+            made_from = (tail.get("address", ""), state["token"])
+            if state["code"] != made_from:
+                state["code"] = made_from
+                try:
+                    text = pair_code.payload(made_from[0], made_from[1], socket.gethostname())
+                    picture = io.BytesIO()
+                    pair_code.code(text).save(picture, kind="png", scale=max(4, round(6 * ui.SCALE)), border=4)
+                    image = tk.PhotoImage(data=base64.b64encode(picture.getvalue()))
+                except Exception as error:  # noqa: BLE001  (said on the page; the window goes on)
+                    state["undrawn"] = f"{type(error).__name__}: {error}"
+                else:
+                    state["undrawn"] = ""
+                    edge = image.width() + 2 * px(10)
+                    code_shown.configure(width=edge, height=edge)
+                    code_shown.delete("all")
+                    ui.rounded(code_shown, 0, 0, edge, edge, px(12), "#ffffff", ui.CARD)
+                    code_shown.create_image(edge // 2, edge // 2, image=image)
+                    code_shown.image = image  # kept, or Tk forgets the picture
+            pair_more.pack_forget()
+            if state["undrawn"]:
+                code_shown.grid_remove()
+                pair_head.say(say("The code could not be drawn", "二维码画不出来"))
+                pair_how.say(state["undrawn"])
+                pair_warning.say("")
+                return
+            code_shown.grid(row=0, column=0, padx=(0, px(28)))
+            pair_head.say(say("Look at this code through the headset", "戴上头显,看这个二维码"))
+            pair_how.say(say(
+                "Put the headset on and open Darkroom. A headset that has no computer yet looks for this code by "
+                "itself; to move one from another computer, open its menu and pick Computer. Look straight at the "
+                "code from about half a metre; if it is not read, lower the screen's brightness.",
+                "戴上头显并打开 Darkroom。还没有绑定电脑的头显会自己找这个二维码;要把已绑定别的电脑的头显换过来,"
+                "打开头显里的菜单,选择\"电脑\"。在约半米处正对二维码看;读不出来就把屏幕亮度调低一些。"))
+            pair_warning.say(say(
+                "The code holds this computer's access token: do not post a picture of it.",
+                "二维码里有这台电脑的访问令牌:不要把它的照片发到网上。"))
+            return
+        if state["code"] is not None:
+            code_shown.delete("all")
+            code_shown.image = None
+            state["code"] = None
+        code_shown.grid_remove()
+        pair_warning.say("")
+        if reached and state["token"]:
+            return  # another page is showing
+        pair_head.say(say("No code to show yet", "现在还没有二维码"))
+        if not up:
+            pair_how.say(say(
+                "The code holds the address a headset reaches this computer at. The servers are not running yet.",
+                "二维码里是头显用来连到这台电脑的地址。服务器还没有运行起来。"))
+            pair_more.pack_forget()
+        else:
+            pair_how.say(say(
+                "The code holds the address a headset reaches this computer at, and there is none yet: ",
+                "二维码里是头显用来连到这台电脑的地址,而现在还没有这个地址:") + why + say(".", "。"))
+            pair_more.say(say("Tailscale setup", "Tailscale 配置教程"))
+            pair_more.pack(anchor="w", pady=(px(18), 0))
+
+    # ---- the Tailscale setup
+    def copy_link():
+        root.clipboard_clear()
+        root.clipboard_append(state["funnel_link"])
+
+    def funnel():
+        # The first time on an account Tailscale prints a link and waits until Funnel has been allowed
+        # there, so it is listened to while it runs: the link is opened as soon as it is said, and the
+        # command is left to finish by itself once the person has agreed in the browser.
+        if state["funnel_busy"]:
+            if state["funnel_link"]:
+                webbrowser.open(state["funnel_link"])  # the page again, for whoever closed it
+            return
+        state.update(funnel_busy=True, funnel_link="", funnel_left=False, funnel_out="")
+
+        def work():
+            ok, out = pair_code.start_funnel(PORT, heard=lambda said: events.put(("funnel_said", said)),
+                                             stop=closing)
+            events.put(("funnel", (ok, out)))
+        threading.Thread(target=work, daemon=True).start()
+        paint_setup()
+
+    copy.command = copy_link
+    steps[0][2].command = lambda: webbrowser.open(TAILSCALE_DOWNLOAD)
+    steps[2][2].command = funnel
+
+    def paint_setup():
+        tail = state["tailscale"]
+        intro.say(say(
+            "A headset reaches this computer over the internet through Tailscale Funnel: a free service "
+            "that gives the computer an HTTPS address of its own. It is set up once, with an account of "
+            "your own; this page follows along and ticks each step when it is done.",
+            "头显通过 Tailscale Funnel 从互联网连到这台电脑:这是一项免费服务,给这台电脑一个自己的 HTTPS 地址。"
+            "只需用你自己的账号配置一次;这一页会跟着检查,每完成一步自动打勾。"))
+        done = [bool(tail.get("installed")), bool(tail.get("signed_in")), bool(tail.get("funnel")),
+                state["public"] == "ok"]
+        sentences = [
+            (say("Install Tailscale on this computer.", "在这台电脑上安装 Tailscale。"),
+             say("Open the download page", "打开下载页面")),
+            (say("Sign in: click the Tailscale icon near the clock and choose Log in. Any account works "
+                 "(Google, Microsoft, GitHub...). Then, in its menu under Preferences, tick \"Run unattended\", "
+                 "so that it stays connected when nobody is signed in to Windows.",
+                 "登录:点击任务栏时钟旁的 Tailscale 图标,选择 Log in。任何账号都可以(Google、Microsoft、GitHub 等)。"
+                 "然后在它的菜单 Preferences 里勾选\"Run unattended\",这样没人登录 Windows 时它也保持连接。"), ""),
+            (say("Turn Funnel on for port 6006. The first time, Tailscale asks for Funnel to be allowed on "
+                 "your account: a page opens in your browser, agree there, and this step finishes by itself.",
+                 "为 6006 端口打开 Funnel。第一次使用时,Tailscale 要你在账号上允许 Funnel:"
+                 "浏览器会打开一个网页,在那里点同意,这一步会自己完成。"),
+             say("Open the page again", "重新打开网页") if state["funnel_busy"] and state["funnel_link"]
+             else say("Turn Funnel on", "打开 Funnel")),
+            (say("The address is reached from outside" + (f": {tail.get('address')}" if tail.get("address") else "")
+                 + ". This is checked by itself once the servers are running; a new address can take a few "
+                 "minutes to work the first time.",
+                 "从外部能连到这个地址" + (f":{tail.get('address')}" if tail.get("address") else "")
+                 + "。服务器启动后会自动检查;新地址第一次生效可能要等几分钟。"), ""),
+        ]
+        for (mark, text, button), finished, (sentence, action) in zip(steps, done, sentences):
+            mark.show(finished)
+            text.say(sentence)
+            text.configure(foreground=ui.SOFT if finished else ui.TEXT)
+            if action and not finished:
+                button.say(action)
+                button.pack(anchor="w", pady=(px(10), 0))
+            else:
+                button.pack_forget()
+        steps[2][2].enable(not (state["funnel_busy"] and not state["funnel_link"]))
+        # Under the steps: Tailscale waiting to be allowed, or what it said when it did not work.
+        link = state["funnel_link"]
+        if state["funnel_busy"] and link:
+            said.say(say(
+                "Tailscale is waiting for Funnel to be allowed on your account. A page has been opened in your "
+                "browser: agree there, and this step finishes by itself. If no page came up, open this link:",
+                "Tailscale 正在等你在账号上允许 Funnel。浏览器里已经打开了一个网页:在那里点同意,这一步会自己完成。"
+                "如果网页没有打开,请手动打开这个链接:"))
+        elif state["funnel_busy"]:
+            said.say(say("Asking Tailscale…", "正在询问 Tailscale…"))
+        elif state["funnel_left"]:
+            said.say(say(
+                "Funnel has not been allowed on your account yet. Open this link, agree, then press the button "
+                "again:", "账号上还没有允许 Funnel。打开这个链接并同意,然后再点一次按钮:"))
+        else:
+            said.say(state["funnel_out"])
+        copy.say(say("Copy", "复制"))
+        shown.set(link)
+        if link:
+            link_row.pack(fill="x")
+        else:
+            link_row.pack_forget()
 
     def toggle_language():
         global CHINESE
         CHINESE = not CHINESE
+        ui.write_in(CHINESE)
         paint()
 
-    language.configure(command=toggle_language)
-
-    # ---- the Tailscale guide
-    def open_guide():
-        if state["guide"] is not None:
-            return
-        top = tk.Toplevel(root)
-        top.geometry("640x620")
-        intro = ttk.Label(top, wraplength=600, justify="left")
-        intro.pack(fill="x", padx=14, pady=(12, 6))
-        steps = []
-        for _ in range(4):
-            frame = ttk.Frame(top)
-            frame.pack(fill="x", padx=14, pady=6)
-            mark = tk.Label(frame, text="○", font=("Segoe UI", 14), width=2)
-            mark.pack(side="left", anchor="n")
-            body = ttk.Frame(frame)
-            body.pack(side="left", fill="x", expand=True)
-            text = ttk.Label(body, wraplength=540, justify="left")
-            text.pack(anchor="w")
-            button = ttk.Button(body)
-            steps.append((mark, text, button))
-        said = ttk.Label(top, wraplength=600, justify="left", foreground="#8a4b00")
-        said.pack(fill="x", padx=14, pady=6)
-        # Tailscale's link, to open by hand or copy where no browser came up
-        link_row = ttk.Frame(top)
-        shown = tk.StringVar()
-        ttk.Entry(link_row, textvariable=shown, state="readonly").pack(side="left", fill="x", expand=True)
-        copy = ttk.Button(link_row)
-        copy.pack(side="left", padx=(6, 0))
-
-        def copy_link():
-            root.clipboard_clear()
-            root.clipboard_append(state["funnel_link"])
-
-        copy.configure(command=copy_link)
-
-        def funnel():
-            # The first time on an account Tailscale prints a link and waits until Funnel has been allowed
-            # there, so it is listened to while it runs: the link is opened as soon as it is said, and the
-            # command is left to finish by itself once the person has agreed in the browser.
-            if state["funnel_busy"]:
-                if state["funnel_link"]:
-                    webbrowser.open(state["funnel_link"])  # the page again, for whoever closed it
-                return
-            state.update(funnel_busy=True, funnel_link="", funnel_left=False, funnel_out="")
-
-            def work():
-                ok, out = pair_code.start_funnel(PORT, heard=lambda said: events.put(("funnel_said", said)),
-                                                 stop=closing)
-                events.put(("funnel", (ok, out)))
-            threading.Thread(target=work, daemon=True).start()
-            repaint()
-
-        steps[0][2].configure(command=lambda: webbrowser.open(TAILSCALE_DOWNLOAD))
-        steps[2][2].configure(command=funnel)
-
-        def repaint():
-            tail = state["tailscale"]
-            top.title(say("Tailscale setup", "Tailscale 配置教程"))
-            intro.configure(text=say(
-                "A headset reaches this computer over the internet through Tailscale Funnel: a free service "
-                "that gives the computer an HTTPS address of its own. It is set up once, with an account of "
-                "your own; this window follows along and ticks each step when it is done.",
-                "头显通过 Tailscale Funnel 从互联网连到这台电脑:这是一项免费服务,给这台电脑一个自己的 HTTPS 地址。"
-                "只需用你自己的账号配置一次;这个窗口会跟着检查,每完成一步自动打勾。"))
-            done = [bool(tail.get("installed")), bool(tail.get("signed_in")), bool(tail.get("funnel")),
-                    state["public"] == "ok"]
-            words = [
-                (say("1. Install Tailscale on this computer.", "1. 在这台电脑上安装 Tailscale。"),
-                 say("Open the download page", "打开下载页面")),
-                (say("2. Sign in: click the Tailscale icon near the clock and choose Log in. Any account works "
-                     "(Google, Microsoft, GitHub...). Then, in its menu under Preferences, tick \"Run unattended\", "
-                     "so that it stays connected when nobody is signed in to Windows.",
-                     "2. 登录:点击任务栏时钟旁的 Tailscale 图标,选择 Log in。任何账号都可以(Google、Microsoft、GitHub 等)。"
-                     "然后在它的菜单 Preferences 里勾选\"Run unattended\",这样没人登录 Windows 时它也保持连接。"), ""),
-                (say("3. Turn Funnel on for port 6006. The first time, Tailscale asks for Funnel to be allowed on "
-                     "your account: a page opens in your browser, agree there, and this step finishes by itself.",
-                     "3. 为 6006 端口打开 Funnel。第一次使用时,Tailscale 要你在账号上允许 Funnel:"
-                     "浏览器会打开一个网页,在那里点同意,这一步会自己完成。"),
-                 say("Open the page again", "重新打开网页") if state["funnel_busy"] and state["funnel_link"]
-                 else say("Turn Funnel on", "打开 Funnel")),
-                (say("4. The address is reached from outside" + (f": {tail.get('address')}" if tail.get("address") else "")
-                     + ". This is checked by itself once the servers are running; a new address can take a few "
-                     "minutes to work the first time.",
-                     "4. 从外部能连到这个地址" + (f":{tail.get('address')}" if tail.get("address") else "")
-                     + "。服务器启动后会自动检查;新地址第一次生效可能要等几分钟。"), ""),
-            ]
-            for (mark, text, button), finished, (sentence, action) in zip(steps, done, words):
-                mark.configure(text="✔" if finished else "○", fg="#1a9c3b" if finished else "#999999")
-                text.configure(text=sentence)
-                if action and not finished:
-                    button.configure(text=action)
-                    button.pack(anchor="w", pady=(4, 0))
-                else:
-                    button.pack_forget()
-            steps[2][2].state(["disabled"] if state["funnel_busy"] and not state["funnel_link"] else ["!disabled"])
-            # Under the steps: Tailscale waiting to be allowed, or what it said when it did not work.
-            link = state["funnel_link"]
-            if state["funnel_busy"] and link:
-                said.configure(text=say(
-                    "Tailscale is waiting for Funnel to be allowed on your account. A page has been opened in your "
-                    "browser: agree there, and this step finishes by itself. If no page came up, open this link:",
-                    "Tailscale 正在等你在账号上允许 Funnel。浏览器里已经打开了一个网页:在那里点同意,这一步会自己完成。"
-                    "如果网页没有打开,请手动打开这个链接:"))
-            elif state["funnel_busy"]:
-                said.configure(text=say("Asking Tailscale…", "正在询问 Tailscale…"))
-            elif state["funnel_left"]:
-                said.configure(text=say(
-                    "Funnel has not been allowed on your account yet. Open this link, agree, then press the button "
-                    "again:", "账号上还没有允许 Funnel。打开这个链接并同意,然后再点一次按钮:"))
-            else:
-                said.configure(text=state["funnel_out"])
-            copy.configure(text=say("Copy", "复制"))
-            shown.set(link)
-            if link:
-                link_row.pack(fill="x", padx=14, pady=(0, 8))
-            else:
-                link_row.pack_forget()
-
-        def closed():
-            state["guide"] = None
-            top.destroy()
-
-        top.protocol("WM_DELETE_WINDOW", closed)
-        state["guide"] = repaint
-        repaint()
-
-    guide_button.configure(command=open_guide)
-
-    # ---- pairing
-    def show_code():
-        tail = state["tailscale"]
-        text = pair_code.payload(tail.get("address", ""), state["token"], socket.gethostname())
-        picture = io.BytesIO()
-        pair_code.code(text).save(picture, kind="png", scale=9, border=4)
-        top = tk.Toplevel(root)
-        top.title(say("Pair a headset", "绑定头显"))
-        top.configure(background="#202020")
-        image = tk.PhotoImage(data=base64.b64encode(picture.getvalue()))
-        shown = tk.Label(top, image=image, borderwidth=0)
-        shown.image = image  # kept, or Tk forgets the picture
-        shown.pack(padx=40, pady=(40, 16))
-        tk.Label(top, background="#202020", foreground="#e8e8e8", wraplength=520, justify="left", text=say(
-            "Put the headset on and open Darkroom. A headset that has no computer yet looks for this code by "
-            "itself; to move one from another computer, open its menu and pick Computer. Look straight at the "
-            "code from about half a metre; if it is not read, lower the screen's brightness.\n\n"
-            "The code holds this computer's access token: do not post a picture of it.",
-            "戴上头显并打开 Darkroom。还没有绑定电脑的头显会自己找这个二维码;要把已绑定别的电脑的头显换过来,"
-            "打开头显里的菜单,选择\"电脑\"。在约半米处正对二维码看;读不出来就把屏幕亮度调低一些。\n\n"
-            "二维码里有这台电脑的访问令牌:不要把它的照片发到网上。")).pack(padx=40, pady=(0, 30))
-
-    pair_button.configure(command=show_code)
+    language.command = toggle_language
 
     # ---- the backend's own page
     def open_page():
@@ -632,8 +817,7 @@ def window():
                          "打不开面板:服务器没有回应。"))
         threading.Thread(target=work, daemon=True).start()
 
-    page_button.configure(command=open_page)
-    logs_button.configure(command=lambda: os.startfile(APP / "logs") if (APP / "logs").is_dir() else None)  # noqa: S606
+    page_button.command = open_page
 
     # ---- the work, on threads of its own
     def prepare():
@@ -687,6 +871,7 @@ def window():
             while True:
                 kind, value = events.get_nowait()
                 if kind == "log":
+                    state["last"] = value.strip()
                     log.configure(state="normal")
                     log.insert("end", value + "\n")
                     log.see("end")
@@ -723,14 +908,15 @@ def window():
                     tail = state["tailscale"]
                     if state["setup"] == "ready" and state["servers"] == "up" and not state["guided"] \
                             and state["public"] != "ok":
-                        state["guided"] = True
+                        state["guided"] = True  # once: to the setup, for whoever has not done it
                         if not (tail.get("installed") and tail.get("signed_in") and tail.get("funnel")):
-                            open_guide()
+                            go("tailscale")
                 paint()
         except queue.Empty:
             pass
-        if not state["closing"]:
-            root.after(300, pump)
+        finally:  # whatever went wrong above, the window goes on being told
+            if not state["closing"]:
+                root.after(300, pump)
 
     def close():
         if state["trainer"] in ("training", "loading") and not messagebox.askyesno("Darkroom Backend", say(
@@ -741,8 +927,11 @@ def window():
         servers.stop()
         root.destroy()
 
+    # Something going wrong in the window itself is said in the log, where it can be read:
+    # the exe has no console for Tk to print it to.
+    root.report_callback_exception = lambda kind, error, trace: tell(f"{kind.__name__}: {error}")
     root.protocol("WM_DELETE_WINDOW", close)
-    paint()
+    go("home")
     threading.Thread(target=prepare, daemon=True).start()
     threading.Thread(target=watch, daemon=True).start()
     root.after(300, pump)

@@ -317,7 +317,9 @@ app/                    the headset app, a Unity project
                         PanelPreview.cs: a picture of the panels, without a headset
 launcher/
   darkroom_backend.py   the backend as one Windows program: environment, servers, Tailscale, pairing code
+  ui.py                 how its window looks: the sidebar, cards and buttons it is built of
   darkroom.ico          its icon; make_icon.py draws it, and the app's with it
+  headsets.png          the headsets on the window's home page; make_headsets.py puts it together
 server/
   live_server.py        training loop, frame packing, stream, recorder, HTTP API
   growth.py             a scene that grows while it trains: the parts that need no GPU
