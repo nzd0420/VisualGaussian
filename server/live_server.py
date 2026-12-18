@@ -1672,13 +1672,11 @@ class Session:
 
 
 class App:
-    def __init__(self, scenes: dict, examples_dir: str, static_dir: str, runs_dir: str,
-                 scenes_dir: str = ""):
+    def __init__(self, scenes: dict, examples_dir: str, runs_dir: str, scenes_dir: str = ""):
         self.runs_dir = Path(runs_dir).resolve()
         self.fixed_scenes = scenes
         self.scenes_dir = Path(scenes_dir).resolve() if scenes_dir else None
         self.examples_dir = examples_dir
-        self.static_dir = Path(static_dir).resolve() if static_dir else None
         self.session: Session | None = None
         self.runs = 0
         self.lock = threading.Lock()
@@ -1816,13 +1814,6 @@ class App:
             return self.session
 
 
-CONTENT_TYPES = {
-    ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8", ".json": "application/json", ".wasm": "application/wasm",
-    ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml",
-}
-
-
 # A viewer that only looks on (the backend's own page: /api/stream?watch=1) is sent a
 # frame this many seconds apart at the most: packing a frame takes the training thread's
 # time, and such a viewer is not what the training is for.
@@ -1872,7 +1863,7 @@ def make_handler(app: App):
                 return self._stream(query.get("id", [""])[0] or str(id(self)),
                                     query.get("centres", [""])[0] == "box",
                                     query.get("watch", [""])[0] == "1")
-            return self._static(url.path)
+            self._send(404)
 
         def _stream(self, viewer, boxed=False, onlooker=False):
             """Push frames for as long as the viewer stays connected.
@@ -2041,17 +2032,6 @@ def make_handler(app: App):
                 return self._json({"ok": False, "error": str(error)}, 400)
             self._send(404)
 
-        def _static(self, path):
-            if app.static_dir is None:
-                return self._send(404)
-            target = (app.static_dir / path.lstrip("/")).resolve()
-            if target.is_dir():
-                target = target / "index.html"
-            if app.static_dir not in target.parents or not target.is_file():
-                return self._send(404)
-            self._send(200, target.read_bytes(),
-                       CONTENT_TYPES.get(target.suffix, "application/octet-stream"))
-
     return Handler
 
 
@@ -2063,7 +2043,6 @@ def main():
                         help="COLMAP workspace with images/ and sparse/; repeatable")
     parser.add_argument("--gsplat-examples", required=True,
                         help="path to gsplat's examples/ directory (for its COLMAP parser)")
-    parser.add_argument("--static", default="", help="directory of viewer files to serve")
     parser.add_argument("--runs", default="runs", help="directory for replay files")
     parser.add_argument("--scenes-dir", default="",
                         help="directory of COLMAP workspaces, re-read on every request")
@@ -2071,7 +2050,7 @@ def main():
     scenes = dict(item.split("=", 1) for item in args.scene)
     if not scenes and not args.scenes_dir:
         parser.error("give at least one --scene NAME=DIR, or --scenes-dir")
-    app = App(scenes, args.gsplat_examples, args.static, args.runs, args.scenes_dir)
+    app = App(scenes, args.gsplat_examples, args.runs, args.scenes_dir)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
     server.daemon_threads = True
     print(f"Serving on http://{args.host}:{args.port}  scenes: {list(app.scenes)}", flush=True)

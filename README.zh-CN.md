@@ -47,7 +47,6 @@ Quest 3: app/ 里的原生 app (Unity)            一台带 NVIDIA 显卡的电�
 - [docs/pipeline.zh-CN.md](docs/pipeline.zh-CN.md):从一张照片到一帧高斯,逐环节讲解
 - [docs/api.zh-CN.md](docs/api.zh-CN.md):两个服务的接口和帧格式
 - [docs/deployment.zh-CN.md](docs/deployment.zh-CN.md):让后端一直在线,放在自己的电脑上或租来的实例上
-- [docs/web-viewer.zh-CN.md](docs/web-viewer.zh-CN.md):项目最初的 WebXR 网页版
 - [docs/online-reconstruction-plan.zh-CN.md](docs/online-reconstruction-plan.zh-CN.md):边走边补拍的设计,以及每个数字背后的实验
 - [docs/development-history.zh-CN.md](docs/development-history.zh-CN.md):项目的开发历程和遇到的困难
 
@@ -194,7 +193,7 @@ server/
   growth.py             边训练边长大的场景:不需要 GPU 的部分
 scripts/
   dashboard.py          后端自己的面板要的数据:头显在做什么、显卡状态
-  dev_proxy.py          接收扫描、转发 /api、检查访问令牌、提供网页版
+  dev_proxy.py          接收扫描、转发 /api、检查访问令牌、提供后端的面板
   webxr_scan.py         照片和头部位姿 -> COLMAP 工作区 -> 启动训练
   quest_cameras.json    我们那台 Quest 3 的镜头标定,给没带标定的照片用
   run_local.py          在同一台电脑上启动两个服务
@@ -206,12 +205,9 @@ scripts/
   pose_check.py         把一次扫描的位姿和照片画面本身(特征匹配)对照
   calibrate_scan.py     在一次录下的扫描上测量相机与位姿的时间差
   deploy_cloud.sh, setup_cloud.sh    把后端放到云 GPU 实例上
-  deploy.sh, tunnel.sh, config.sh    网页版经 SSH 使用另一台 GPU 机器时的配置
-  pull_capture.sh, quest_to_colmap.py    OpenQuestCapture 录制 -> COLMAP 工作区
   local.env.example     复制成 local.env:你自己的地址和访问令牌(不被跟踪)
   hooks/pre-push        拒绝带着你的地址或令牌的推送
 viewer/                 dashboard.html、dashboard.js:后端自己的面板,给电脑屏幕看的
-                        其余:项目最初的 WebXR 网页版(docs/web-viewer.zh-CN.md)
   vendor/               three.js r180 和 Spark 2.4.0
 docs/                   见"工作原理"
 ```
@@ -228,12 +224,12 @@ docs/                   见"工作原理"
 - **室外。** 重放过一次室外的行走:留出照片 19.0 dB,同样的训练量下楼道是 27.5、大厅是 23.3(三者都只训练了 app 实际设置的四分之一)。大半是天空和云的照片、逆光的树冠最差,14 到 16 dB,而且把这样的照片先和场景对齐再量也没有用:会动的云、细碎的枝叶、无穷远的天空,场景本身建不出来。这需要给天空单独一层,目前没有。
 - **单用户。** 一个访问令牌,同一时间一个训练。
 - **深度传感器信到多远,是个初值。** 服务器在 4 米以内用传感器的距离,更远的用两个相机量。在头显上,传感器和第三种量法在 3 米以内相差 1% 到 2%;更远处的点太少,说明不了什么。传感器带来的好处在数字上看不出来:那次 25 分钟的行走当作没带深度重放,是 24.8 dB,带深度也是 24.8 dB。
-- 只在一台 Quest 3 上运行过;之前的网页版还在一台 Quest 3S 上运行过。"照片是在时间戳之前 16 毫秒拍的"和两个相机之间的夹角,都是在这一台上量的。夹角每次扫描都会重新学;16 毫秒不再重新量。
+- 只在一台 Quest 3 上运行过。"照片是在时间戳之前 16 毫秒拍的"和两个相机之间的夹角,都是在这一台上量的。夹角每次扫描都会重新学;16 毫秒不再重新量。
 
 ## 致谢
 
 - [gsplat](https://github.com/nerfstudio-project/gsplat):可微分的高斯光栅化和致密化
-- [Spark](https://github.com/sparkjsdev/spark):在 three.js 和 WebXR 中渲染高斯,以及它的 16 字节格式
+- [Spark](https://github.com/sparkjsdev/spark):在 three.js 中渲染高斯,以及它的 16 字节格式
 - [three.js](https://threejs.org/)
 - [COLMAP](https://github.com/colmap/colmap):头显的位姿、两个相机的标定和照片的时间戳,都是拿它算出的结果对照着量的;它不在现在运行的系统里
 - [OpenQuestCapture](https://github.com/samuelm2/OpenQuestCapture):第一条跑通的流程就建立在它的录制数据和镜头位姿约定之上

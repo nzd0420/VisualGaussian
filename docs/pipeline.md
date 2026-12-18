@@ -2,66 +2,72 @@
 
 English | [简体中文](pipeline.zh-CN.md)
 
-How a scan becomes a reconstruction that forms around the person who made it. The numbers
-come from the code and from the "Measured" section of [web-viewer.md](web-viewer.md).
-It follows a scan made in the web page the project began with; the native app sends the
-server the same things, and from the second stage on the path is the same.
+How a scan becomes a reconstruction that forms around the person who made it, stage by
+stage. The numbers are the code's; what was measured with them is in the
+[README](../README.md) and in [headset-app.md](headset-app.md).
 
 ## Overview
 
 ```text
-Quest 3S browser (one WebXR page)
-   │  1. JPEG photos + head poses            ▲ 4. Gaussian frames (difference, deflated)
-   ▼  HTTPS (public tunnel, or USB)          │
-Computer in between (scripts/dev_proxy.py: web server, conversion, forwarding)
-   │  2. rsync over SSH                      ▲ 3. HTTP stream, through an SSH port forward
-   ▼                                         │
-GPU machine (server/live_server.py: gsplat training)
+Quest 3 (the app in app/)
+   │  1. JPEG photos, each with the head's pose    ▲ 4. Gaussian frames (difference, deflated)
+   ▼  HTTPS, at the address Tailscale Funnel gives the computer
+A computer with an NVIDIA GPU
+   scripts/dev_proxy.py: receives the scan, builds the training scene, forwards /api
+   │  2. a COLMAP workspace in scenes/             ▲ 3. HTTP stream
+   ▼                                               │
+   server/live_server.py: gsplat training
 ```
 
-Each machine does one thing. The headset captures and displays, the computer in between
-converts and relays, the GPU machine trains.
+The headset captures and displays. Both servers run on the one computer
+(`scripts/run_local.py` starts them): the first receives and converts, the second trains.
 
 ## 1. Capturing on the headset
 
-- **Photos.** During the AR session the page opens both passthrough cameras with
-  `getUserMedia` (1728×1728, 30 frames per second). From each camera it takes a frame
-  every 450 ms, scales it to 1024×1024 and encodes it as JPEG (quality 0.88), up to 240
-  photos per scan.
-- **Poses.** On every XR frame, about 90 times a second, the page records the head pose,
-  stamped with `frame.predictedDisplayTime`.
-- **Filtering.** No photo is taken while the head turns faster than 50° per second, or
-  when there has been no pose for 150 ms. That avoids blurred photos and photos that
-  cannot be placed.
-- **Upload.** Photos are sent as they are taken (`POST /scan/frame`); the pose history is
-  sent once, when the scan ends (`POST /scan/finish`).
+- **Photos.** The app reads both passthrough cameras and takes a photo with each about
+  every 450 ms, scaled down to 1024 pixels a side at most and encoded as JPEG (quality
+  88), up to 240 photos in a scan unless the settings say otherwise.
+- **Poses.** The head's pose is noted on every frame, and each photo brings the head as
+  the headset tracked it at the photo's own timestamp.
+- **Filtering.** No photo is taken while the head turns faster than 40° a second, and
+  none of a view that is photographed already.
+- **Depth.** What the headset's depth sensor measured comes with the photos
+  (`POST /scan/depth`).
+- **Upload.** Photos are sent as they are taken (`POST /scan/frame`), each with its
+  camera's intrinsics and where the camera sits in the head; the head's poses around
+  each photo are sent when the scan ends (`POST /scan/finish`). Photos taken after
+  that, on a walk, go the same way with pieces of the head's path (`POST /scan/path`)
+  and join the run in progress.
 
-## 2. The computer in between
+[headset-app.md](headset-app.md) has the app's side of this in full.
 
-`scripts/dev_proxy.py` plays four parts.
+## 2. Receiving the scan and building the training scene
 
-- **Web server.** WebXR and the cameras both require a secure origin. The headset reaches
-  port 8090 either through an HTTPS tunnel (wireless) or through `adb reverse` (USB, which
-  makes it `localhost`).
+`scripts/dev_proxy.py` is the server the headset talks to. It checks the access token on
+every request, forwards `/api/*` to the training server beside it, and serves the
+backend's own page.
+
 - **Receiving a scan.** Photos go to `captures/<scan>/`, each with a line of metadata:
-  which camera, its number, its timestamp.
-- **Building the training scene.** This is what replaces COLMAP.
-  - For each photo, the head pose is interpolated to the photo's timestamp minus 15 ms
-    (position linearly, rotation spherically). The 15 ms is the camera's delay, measured
-    with `scripts/calibrate_scan.py`.
-  - Applying that camera's position and orientation relative to the head gives the camera
-    pose; the intrinsics are scaled to 1024 pixels. This calibration is read out of the
-    headset with `adb shell dumpsys media.camera`.
-  - Coordinates go from WebXR (y up, z towards the viewer) to COLMAP (y down, z forward).
-  - The result is written directly as a COLMAP workspace. No feature matching and no
-    structure-from-motion run stand before the training, or beside it (see "Correcting
-    the poses from the photos"). The starting points, 40,000 of them, are where the
-    headset's depth sensor measured the room, on a scan that brings depth (the app does,
-    from 2.0), and for the rest scattered at random along the cameras' view rays.
-- **The only way to the GPU machine.** The GPU machine needs no public port, only SSH from
-  this computer. The workspace is copied with `rsync` into the server's scenes folder,
-  and training is started through an SSH port forward (local 8765 to the server's 8765).
-  From then on every `/api/*` request of the headset is forwarded the same way.
+  which camera, its number, its timestamp, and what came with it.
+- **Building the training scene** (`scripts/webxr_scan.py`). This is what replaces COLMAP.
+  - A photo's camera pose is the head's pose at the photo's moment, combined with where
+    that camera sits in the head. The app reads the lens positions and the intrinsics
+    from the headset it runs on and sends them with each photo; a photo sent without
+    them gets those of our headset, in `scripts/quest_cameras.json`.
+  - A photo that brings no head of its own is given one from the head's path,
+    interpolated to its timestamp less a latency (position linearly, rotation
+    spherically): 15 ms unless the sender names another, measured with
+    `scripts/calibrate_scan.py`.
+  - Coordinates go from WebXR's axes, which the app sends in (y up, z towards the
+    viewer), to COLMAP's (y down, z forward).
+  - The result is written directly as a COLMAP workspace into `scenes/`, where the
+    training server reads it. No feature matching and no structure-from-motion run
+    stand before the training, or beside it (see "Correcting the poses from the
+    photos"). The starting points, 40,000 of them, are where the headset's depth sensor
+    measured the room, on a scan that brings depth (the app does, from 2.0), and for
+    the rest scattered at random along the cameras' view rays.
+- **Starting the training.** `POST /api/start` to the training server; from then on
+  every `/api/*` request of the headset is forwarded to it.
 
 ## 3. Training
 
@@ -70,7 +76,8 @@ converts and relays, the GPU machine trains.
   spherical harmonics of degree 0, 7000 steps by default.
 - The loss is 0.8·L1 + 0.2·SSIM, plus what each Gaussian is charged for its opacity and
   for its size.
-- 50 to 100 steps per second, depending on how many Gaussians there are.
+- On an RTX 4060 Laptop GPU (8 GB): 42 steps a second on a synthetic scan of 40 photos,
+  23 to 25 on a walk of 25 minutes; the README's "Measured" has the runs.
 
 ### How many Gaussians a scene has
 
@@ -195,8 +202,9 @@ repository's history up to commit `29af162` (`scripts/refine.py`).
 
 ## 4. Streaming back and showing it live
 
-A frame is published every 20 steps. The problem: a raw frame is close to 5 MB, and our
-link carried about 1.2 MB/s.
+A frame is published every 20 steps. The problem: a raw frame is close to 5 MB, and the
+link the project began on, to a GPU machine on another continent, carried about
+1.2 MB/s.
 
 - **Packed on the GPU.** All Gaussians are encoded into the 16-byte layout the Spark
   renderer uses internally: colour and opacity in 4 bytes, the centre as three float16,
@@ -210,12 +218,15 @@ link carried about 1.2 MB/s.
   which starts at 600 KB and grows or shrinks by 15–20% according to how long
   acknowledgements take. On a slow link the effect is that intermediate frames are
   skipped and the newest is sent, instead of a backlog building up.
-- **Updated in place.** The browser inflates the frame with `DecompressionStream`, adds it
-  to the previous one, overwrites the same `PackedSplats` buffer and calls
-  `mesh.updateVersion()` so that Spark uploads the texture again. There is one mesh for
-  the whole session; nothing is created or destroyed.
+- **Updated in place.** The app inflates the frame, adds it to the previous one and
+  writes the result over the same GPU buffer (`LsplStream.cs`, `SplatCloud.cs`). The
+  backend's page does the same in a browser: `DecompressionStream`, the same
+  `PackedSplats` buffer, and `mesh.updateVersion()` so that Spark uploads the texture
+  again. Nothing is created or destroyed from one frame to the next.
 
 ### Update rate, measured
+
+On that first link, with the web page the project began with as the viewer:
 
 | Phase | Model updates | Limited by |
 |---|---|---|
@@ -228,8 +239,8 @@ head or walking redraws the current Gaussians at the display's refresh rate.
 
 ## Why the Gaussians come back in place
 
-The camera poses come from the head tracking of the same AR session, so the trained scene
-is in the headset's coordinate system from the start. The server normalises a scene when
+The camera poses come from the same head tracking that later displays the result, so the
+trained scene is in the headset's coordinate system from the start. The server normalises a scene when
 it loads it and sends the inverse transform (`to_world`) along with the scene's
 description; with that applied, the Gaussians land where the real things are, at 1:1
 scale, with no registration step.

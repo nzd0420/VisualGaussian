@@ -109,7 +109,6 @@ More on each of these:
 - [docs/pipeline.md](docs/pipeline.md): the path from a photo to a frame of Gaussians, stage by stage
 - [docs/api.md](docs/api.md): the two servers' routes and the frame format
 - [docs/deployment.md](docs/deployment.md): keeping a backend running, on your own computer or a rented one
-- [docs/web-viewer.md](docs/web-viewer.md): the WebXR page the project began with
 - [docs/online-reconstruction-plan.zh-CN.md](docs/online-reconstruction-plan.zh-CN.md) (Chinese): the design of walking on, and every experiment behind its numbers
 - [docs/development-history.zh-CN.md](docs/development-history.zh-CN.md) (Chinese): how the project went, and what was hard
 
@@ -323,7 +322,7 @@ server/
   live_server.py        training loop, frame packing, stream, recorder, HTTP API
   growth.py             a scene that grows while it trains: the parts that need no GPU
 scripts/
-  dev_proxy.py          receives scans, forwards /api, checks the access token, serves the pages
+  dev_proxy.py          receives scans, forwards /api, checks the access token, serves the backend's page
   dashboard.py          what the backend's own page is told: what the headset is doing, the graphics card
   webxr_scan.py         photos and head poses -> COLMAP workspace -> start training
   quest_cameras.json    lens calibration of our Quest 3, for photos sent without their own
@@ -336,12 +335,9 @@ scripts/
   pose_check.py         sets a scan's poses beside what its pictures say (feature matches)
   calibrate_scan.py     measures the camera-to-pose time offset on a recorded scan
   deploy_cloud.sh, setup_cloud.sh    put the backend on a cloud GPU instance
-  deploy.sh, tunnel.sh, config.sh    the web viewer's setup with a GPU machine over SSH
-  pull_capture.sh, quest_to_colmap.py    an OpenQuestCapture recording -> COLMAP workspace
   local.env.example     copy to local.env: your own addresses and access token (not tracked)
   hooks/pre-push        refuses a push that carries your address or token
 viewer/                 dashboard.html, dashboard.js: the backend's own page, for the computer's screen
-                        the rest: the WebXR page the project began with (docs/web-viewer.md)
   vendor/               three.js r180 and Spark 2.4.0
 docs/                   see "How it works"
 ```
@@ -402,7 +398,7 @@ docs/                   see "How it works"
   points to tell. What the sensor adds does not show in the figures: the walk of 25
   minutes, replayed as if it had brought no depth, came to 24.8 dB where it comes to 24.8
   with it.
-- It has been run on one Quest 3, and the web page before it on one Quest 3S as well.
+- It has been run on one Quest 3.
   The 16 ms between a photo's timestamp and the moment it was taken, and the angle
   between the two cameras, were measured on that one. The angle is learnt again on every
   scan; the 16 ms is not measured again.
@@ -410,7 +406,7 @@ docs/                   see "How it works"
 ## Credits
 
 - [gsplat](https://github.com/nerfstudio-project/gsplat) for differentiable Gaussian rasterisation and densification
-- [Spark](https://github.com/sparkjsdev/spark) for Gaussian splat rendering in three.js and WebXR, and its 16-byte layout
+- [Spark](https://github.com/sparkjsdev/spark) for Gaussian splat rendering in three.js, and its 16-byte layout
 - [three.js](https://threejs.org/)
 - [COLMAP](https://github.com/colmap/colmap), which the headset's poses, its cameras' calibration and its photos' timestamps were measured against; it is not part of what runs
 - [OpenQuestCapture](https://github.com/samuelm2/OpenQuestCapture), whose recordings and lens-pose convention the first working pipeline was built on

@@ -317,7 +317,6 @@ namespace Darkroom
             switch (step)
             {
                 case "building": return Settings.Say("Working out camera poses", "正在计算相机位姿");
-                case "uploading": return Settings.Say("Copying to the GPU", "正在拷到 GPU");
                 case "starting": return Settings.Say("Loading on the GPU", "GPU 正在加载");
                 case "path": return Settings.Say("Sending the head's path", "正在发送头部轨迹");
                 case "sent": return Settings.Say("Waiting for the server", "等待服务器处理");

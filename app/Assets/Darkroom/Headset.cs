@@ -19,8 +19,7 @@ namespace Darkroom
     /// scene that holds the frame rate at first can fall to a third of it. So when frames
     /// come late the Gaussians are drawn smaller, a step at a time, and when the GPU has
     /// time to spare they grow again, never past what the settings ask for (0.7 unless
-    /// changed, which is what the web viewer draws at: frameBufferScaleFactor in
-    /// viewer/main.js). A dropped frame is felt at once in a headset; a softer
+    /// changed). A dropped frame is felt at once in a headset; a softer
     /// reconstruction is hardly noticed. Only the Gaussians are made smaller
     /// (SplatLayer.cs): the panels are drawn on the eye's full-size picture whatever the
     /// fraction, because small text is what a smaller picture spoils first.

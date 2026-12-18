@@ -24,8 +24,7 @@ ADDRESS = re.compile(r"https?://[^\s\"'<>]+|[\w.-]+\.ts\.net[^\s\"'<>]*")
 KINDS = (("/scan/frame", "photo"), ("/scan/depth", "depth"), ("/scan/path", "path"),
          ("/scan/finish", "finish"), ("/scan/reset", "reset"), ("/api/reset", "reset"),
          ("/api/stop", "stop"), ("/scan/status", "poll"), ("/api/status", "poll"),
-         ("/api/stream", "stream"), ("/api/ack", "ack"), ("/debug/log", "log"),
-         ("/mirror/frame", "mirror"))
+         ("/api/stream", "stream"), ("/api/ack", "ack"), ("/debug/log", "log"))
 
 AWAY_S = 15.0   # nothing from the headset for this long: it is taken to be away
 PHOTO_S = 6.0   # a photo within this: photos are being taken
@@ -132,7 +131,7 @@ class Headset:
         taking = now - photo < PHOTO_S
         if state == "receiving":
             return "scanning" if taking else "paused"
-        if state in ("building", "uploading", "starting"):
+        if state in ("building", "starting"):
             return "handed"
         if state == "training" and taking:
             return "walking"

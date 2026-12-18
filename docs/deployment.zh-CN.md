@@ -20,7 +20,7 @@ README 的"运行方法"在一台带显卡的电脑上启动两个服务。这�
 
 ## 只用一台电脑,常开,任何网络都能访问
 
-一台带 NVIDIA 显卡的电脑(环境按 README 装好)可以一直开着,头显在任何 Wi-Fi 下都通过同一个固定的 HTTPS 地址访问它。[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) 把本机的一个端口发布成 `https://<电脑名>.<tailnet>.ts.net`,证书是 Quest 浏览器信任的。安装 Tailscale 并登录,然后像在云实例上一样启动两个服务(见下一节):
+一台带 NVIDIA 显卡的电脑(环境按 README 装好)可以一直开着,头显在任何 Wi-Fi 下都通过同一个固定的 HTTPS 地址访问它。[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) 把本机的一个端口发布成 `https://<电脑名>.<tailnet>.ts.net`,证书是头显信任的。安装 Tailscale 并登录,然后像在云实例上一样启动两个服务(见下一节):
 
 ```bash
 python scripts/run_local.py --public      # 在 6006 端口提供普通 HTTP,要求令牌
@@ -58,7 +58,7 @@ python scripts/run_local.py --public      # 在 6006 端口提供普通 HTTP,交
 scripts/deploy_cloud.sh
 ```
 
-训练服务器仍只监听 `127.0.0.1`,对外只有观看端的服务器,而且每个请求都必须带访问令牌。第一次运行时会生成一个,写进 `scripts/local.env` 的 `ACCESS_TOKEN`。浏览器只问一次,之后存在 Cookie 里;app 则发送 `Authorization: Bearer <令牌>`。这是单用户的一个令牌:同一时间仍然只有一次训练,拿到令牌的人能看到所有扫描。
+训练服务器仍只监听 `127.0.0.1`,对外只有它前面的那个服务,而且每个请求都必须带访问令牌。第一次运行时会生成一个,写进 `scripts/local.env` 的 `ACCESS_TOKEN`。浏览器只问一次,之后存在 Cookie 里;app 则发送 `Authorization: Bearer <令牌>`。这是单用户的一个令牌:同一时间仍然只有一次训练,拿到令牌的人能看到所有扫描。
 
 `python3 scripts/synthetic_scan.py <地址>` 可以不用头显检查一台运行中的服务器:它把一次光线追踪合成的扫描送进同一条上传、转换、训练、帧流的链路,并报告收到了什么。
 

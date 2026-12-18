@@ -21,10 +21,10 @@ namespace Darkroom
     /// Scans the room: while the trigger has started a scan, photographs through the two
     /// passthrough cameras about twice a second and notes where the head is on every frame.
     /// A second pull of the trigger sends the head's path, and the server turns the lot into
-    /// a training scene (scripts/webxr_scan.py), exactly as it does for the web viewer.
+    /// a training scene (scripts/webxr_scan.py).
     ///
-    /// What is sent is what the web viewer sends, so the server needs to know nothing new:
-    /// photos with the time each was taken, and head poses with their times in WebXR's axes
+    /// What is sent: photos with the time each was taken, and head poses with their times
+    /// in WebXR's axes, which is what the server takes
     /// (x right, y up, z towards the viewer). Unity's are x right, y up, z forward, so z is
     /// flipped on the way out. Because the head's path is in this session's own tracking
     /// space, the trained scene comes back standing where the real things are.
@@ -230,7 +230,7 @@ namespace Darkroom
         public float Turning { get; private set; }
         /// <summary>How far ahead of now the head pose of a frame is predicted, in ms.</summary>
         public float Ahead { get; private set; }
-        /// <summary>Where the server is with the scan: building, uploading, starting.</summary>
+        /// <summary>Where the server is with the scan: building, starting.</summary>
         public string ServerStep { get; private set; } = "";
         /// <summary>Photos of this scan that could not be sent, after every try.</summary>
         public int Lost { get; private set; }

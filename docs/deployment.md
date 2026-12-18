@@ -55,7 +55,7 @@ a walk of 25 minutes trained.
 A computer with an NVIDIA GPU, set up as in the README, can be left running, with the
 headset reaching it on any Wi-Fi at one fixed HTTPS address. [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
 publishes a local port at `https://<computer name>.<tailnet>.ts.net`, with a certificate
-the Quest browser trusts. Install Tailscale, sign in, and start the servers as on a cloud
+the headset trusts. Install Tailscale, sign in, and start the servers as on a cloud
 instance (see the next section):
 
 ```bash
@@ -118,7 +118,7 @@ compiles gsplat) and starts that command:
 scripts/deploy_cloud.sh
 ```
 
-The training server stays on `127.0.0.1`; only the viewer's server is reachable, and every
+The training server stays on `127.0.0.1`; only the server in front of it is reachable, and every
 request to it must carry an access token. The first run makes one and writes it to
 `scripts/local.env` as `ACCESS_TOKEN`. A browser is asked for it once and keeps it in a
 cookie; an app sends `Authorization: Bearer <token>`. It is one token for one user: there

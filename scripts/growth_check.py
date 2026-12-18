@@ -514,7 +514,7 @@ def topup(folder: Path):
     """A scan of ten moments is finished; six more moments follow, then the path."""
     webxr_scan.CAPTURES, webxr_scan.SCENES = folder / "captures", folder / "scenes"
     upstream = Upstream()
-    scans = Scans(*upstream.address, ssh_host="", remote_dir="")
+    scans = Scans(*upstream.address)
     scan_id = "scan-check"
     intrinsics = {"left": {"fx": 868.0, "fy": 869.5, "cx": 644.3, "cy": 477.1},
                   "right": {"fx": 866.2, "fy": 867.9, "cx": 636.8, "cy": 482.6}}
@@ -637,7 +637,7 @@ def sensor(folder: Path):
 
     webxr_scan.CAPTURES, webxr_scan.SCENES = folder / "captures", folder / "scenes"
     upstream = Upstream()
-    scans = Scans(*upstream.address, ssh_host="", remote_dir="")
+    scans = Scans(*upstream.address)
     scan_id = "scan-depth"
     intrinsics = {"left": {"fx": 868.0, "fy": 869.5, "cx": 644.3, "cy": 477.1},
                   "right": {"fx": 866.2, "fy": 867.9, "cx": 636.8, "cy": 482.6}}
@@ -741,7 +741,7 @@ def sensor(folder: Path):
 def lens_pose(folder: Path):
     """Where a camera sits in the head: the headset's own numbers, when it sends them."""
     webxr_scan.CAPTURES, webxr_scan.SCENES = folder / "captures-lens", folder / "scenes-lens"
-    scans = Scans("127.0.0.1", 9, ssh_host="", remote_dir="")
+    scans = Scans("127.0.0.1", 9)
     intrinsics = {"fx": 868.0, "fy": 869.5, "cx": 644.3, "cy": 477.1}
     filed = scans.calibration["left"]
     for bad in (([0.0, 0.0], filed["rotation"]), (filed["translation"], [0.0, 0.0, 0.0, 0.5]),
@@ -787,7 +787,7 @@ def numbering(folder: Path):
     as they should come, then the right camera has a photo the left has not, and from
     there on every right photo comes under a number one higher than its twin's."""
     webxr_scan.CAPTURES, webxr_scan.SCENES = folder / "numbering" / "captures", folder / "numbering" / "scenes"
-    scans = Scans("127.0.0.1", 9, ssh_host="", remote_dir="")
+    scans = Scans("127.0.0.1", 9)
     scan_id = "scan-numbers"
     intrinsics = {"fx": 868.0, "fy": 869.5, "cx": 644.3, "cy": 477.1}
 
@@ -821,7 +821,7 @@ def numbering(folder: Path):
         check(False, "a photo sent again is refused though its number was changed")
     except ValueError:
         check(len((scan / "frames.jsonl").read_text().splitlines()) == 15, "a photo sent again is refused though its number was changed")
-    again = Scans("127.0.0.1", 9, ssh_host="", remote_dir="")  # the server started again in the middle of a scan
+    again = Scans("127.0.0.1", 9)  # the server started again in the middle of a scan
     again.add_frame(scan_id, "left", 7, 8 * 450.0, 1280, 960, b"left 3600.0", intrinsics)
     again.add_frame(scan_id, "right", 8, 8 * 450.0 + 1.0, 1280, 960, b"right 3601.0", intrinsics)
     last = [json.loads(line) for line in (scan / "frames.jsonl").read_text().splitlines()][-2:]
@@ -904,11 +904,11 @@ def page(folder: Path):
     # The proxy itself, with an access token set and a training server that says nothing.
     webxr_scan.CAPTURES, webxr_scan.SCENES = captures, folder / "scenes"
     upstream = Upstream()
-    scans = Scans(*upstream.address, ssh_host="", remote_dir="")
+    scans = Scans(*upstream.address)
     secret = "a-token-for-the-check"
     seen = dashboard.Headset()
     server = ThreadingHTTPServer(("127.0.0.1", 0), dev_proxy.make_handler(
-        *upstream.address, None, scans, dev_proxy.Mirror(), secret, seen))
+        *upstream.address, scans, secret, seen))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
 
@@ -949,6 +949,13 @@ def page(folder: Path):
     status, _, body = ask("/dashboard.html", {"Cookie": cookie.split(";")[0]})
     check(status == 200 and b"dashboard.js" in body and ask("/dashboard", {"Cookie": cookie.split(";")[0]})[0] == 200,
           "with the cookie the page is served")
+    status, _, body = ask("/", {"Cookie": cookie.split(";")[0]})
+    check(status == 200 and b"dashboard.js" in body and ask("/index.html", {"Cookie": cookie.split(";")[0]})[0] == 404,
+          "and it is what the server's bare address opens: there is no other page")
+    status, headers, _ = ask("/login", data=f"token={secret}".encode())
+    check(status == 303 and headers.get("Location") == "/dashboard.html"
+          and headers.get("Set-Cookie", "").startswith(f"{dev_proxy.COOKIE}={secret};"),
+          "the token typed into the login form opens it too")
     server.shutdown()
 
 

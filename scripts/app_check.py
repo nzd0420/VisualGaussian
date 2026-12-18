@@ -80,7 +80,7 @@ def main():
     env = {**settings(), **{k: v for k, v in os.environ.items() if k.startswith(("CLOUD_", "ACCESS_"))}}
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("server", nargs="?", default=env.get("CLOUD_URL", ""),
-                        help="the viewer server (default: CLOUD_URL in scripts/local.env)")
+                        help="the backend's address (default: CLOUD_URL in scripts/local.env)")
     parser.add_argument("--scene", default="", help="a scan made by synthetic_scan.py")
     parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--out", default="", help="folder for the pictures (default: a temporary one)")

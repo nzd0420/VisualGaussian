@@ -3,8 +3,8 @@
 English | [简体中文](headset-app.zh-CN.md)
 
 `app/` is the native app for the headset. It took the place of the web page the project
-began with ([web-viewer.md](web-viewer.md)). It scans, and it shows what is trained: it
-follows the same frame stream, decodes the same 16-byte
+began with, which is in the repository's history up to v3.5. It scans, and it shows what
+is trained: it follows the server's frame stream, decodes its 16-byte
 Gaussians and draws them with the projection Spark uses, sorted back to front by a Burst
 job. With passthrough on, it shows either the real room or the reconstruction at real
 size where it was scanned, never one over the other.
@@ -120,15 +120,14 @@ send it to.
 Tried on a Quest 3: the buttons switch as described and the real room shows through. With
 passthrough on and the reconstruction showing, 180,000 of 300,000 Gaussians in view, it
 holds 72 frames a second with 8.8 ms of GPU time a frame (10.0 at most). Moving and
-resizing the hologram with the grips, which the web viewer has, is not there yet.
+resizing the hologram with the grips is not there yet.
 
-**Scanning** sends the server what the web viewer sends, so the server turns it into a
-training scene the same way: photos from both passthrough cameras, about one from each
+**Scanning** sends the server photos from both passthrough cameras, about one from each
 every 450 ms (none while the head turns faster than 40 degrees a second, and none of a
 view that is photographed already: standing still takes nothing until the head has moved
 0.1 m or turned 10 degrees), and the head's
 pose on every frame. Unity's OpenXR Meta package gives the pictures, their intrinsics and
-their timestamps but no camera pose, which is why the pose again comes from the head's
+their timestamps but no camera pose, which is why the pose comes from the head's
 path and the lens positions. Those differ a little from one headset to the next, so the
 app asks Android for its own headset's (the lens pose of its two cameras, `LensPose.cs`)
 and sends them with each photo, as it sends the photo's intrinsics; a photo without them
@@ -273,8 +272,7 @@ a held-out photo had its twin from the other camera, 6 cm away, in the training 
 the figure shown while training came from two held-out views only (it still does: that
 one is for watching). The figure to rely on is `final` in `/api/status`, over every
 held-out view once a run ends. On the scan above the old way gave 20.8 dB and this gives
-17.2. The figures under "Measured" in [web-viewer.md](web-viewer.md) are from before the change and flatter the web
-viewer's scans in the same way.
+17.2.
 
 **Keeping the frame rate.** Drawing Gaussians costs by the pixel, and that grows as a
 scene trains and as the wearer walks up to things. With the eye pictures at full size
@@ -385,7 +383,7 @@ boundary is the headset's to show again. For the same reason there is no "Made w
 Unity" screen: it comes before passthrough does, and the boundary showed for as long as
 it stayed. The headset's own loading screen is set to show the room as well.
 
-On a Quest 3 (72 Hz, each eye 1176x1232, which is 0.7 of full size as in the web viewer),
+On a Quest 3 (72 Hz, each eye 1176x1232, which is 0.7 of full size),
 following a 5000-step run of a synthetic scan on the cloud instance from its first frame:
 
 | | |

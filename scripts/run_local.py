@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
-"""Run everything on this computer: the training server on its own GPU, and the viewer.
+"""Run the backend on this computer: the training server, and the server in front of it.
 
-For when there is no separate GPU machine. Start it with the Python environment that has
-torch and gsplat (see "Run it" in the README):
+Start it with the Python environment that has torch and gsplat (see "Run it" in the
+README):
 
-    python scripts/run_local.py     # viewer on https://<this computer>:8090, training on :8765
+    python scripts/run_local.py            # http://localhost:8090, training on :8765
+    python scripts/run_local.py --public   # port 6006 on every address, token required
 
-The viewer is served over HTTPS on the local network, so a headset on the same Wi-Fi opens
-it with no cable (past a one-time warning about the self-signed certificate). With
---usb it is plain http://localhost:8090 instead, for `adb reverse tcp:8090 tcp:8090`.
+Without --public only this computer itself is served: enough for the Unity editor, and
+for a check such as scripts/synthetic_scan.py. --public is for a headset: plain HTTP on
+port 6006, for Tailscale Funnel or a cloud instance's gateway to publish as HTTPS, and
+every request must carry the access token (see scripts/dev_proxy.py).
 
-On a cloud GPU instance, --public serves plain HTTP on port 6006 for the provider's
-gateway to publish as HTTPS, and requires the access token (see scripts/dev_proxy.py).
-
-Scans made in the viewer are written to scenes/ and trained from there, with no upload.
-Recorded runs go straight to recordings/, where the viewer plays them back from.
+Scans are written to scenes/ and trained from there; recorded runs go to recordings/.
 Ctrl-C stops both.
 """
 import argparse
@@ -30,12 +28,11 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--port", type=int, default=0,
-                        help="viewer port (default 8090, or 6006 with --public)")
-    parser.add_argument("--usb", action="store_true",
-                        help="serve http://localhost only, for a headset on a cable")
+                        help="the port scans arrive on (default 8090, or 6006 with --public)")
     parser.add_argument("--public", action="store_true",
-                        help="serve the internet from a cloud GPU instance whose gateway adds "
-                             "HTTPS: plain HTTP on every address, access token required")
+                        help="serve a headset through something that adds HTTPS (Tailscale Funnel, "
+                             "a cloud instance's gateway): plain HTTP on every address, access "
+                             "token required")
     parser.add_argument("--train-port", type=int, default=8765)
     parser.add_argument("--gsplat-examples", default=str(ROOT / "third_party" / "gsplat" / "examples"),
                         help="gsplat's examples/ folder, for its COLMAP parser")
@@ -66,12 +63,10 @@ def main():
                     sys.exit("The training server did not start; see logs/server.log")
                 time.sleep(1)
         print(f"Training server on :{args.train_port} (log: logs/server.log)", flush=True)
-        # No SSH host: the viewer's scans are trained here instead of being uploaded.
-        network = (["--public"] if args.public else [] if args.usb
-                   else ["--host", "0.0.0.0", "--https"])
-        subprocess.run([sys.executable, str(ROOT / "scripts" / "dev_proxy.py"), *network,
-                        "--port", str(args.port), "--upstream", f"127.0.0.1:{args.train_port}",
-                        "--ssh-host", ""], cwd=ROOT)
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "dev_proxy.py"),
+                        *(["--public"] if args.public else []),
+                        "--port", str(args.port), "--upstream", f"127.0.0.1:{args.train_port}"],
+                       cwd=ROOT)
     except KeyboardInterrupt:
         pass
     finally:

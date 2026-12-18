@@ -15,7 +15,6 @@ captures/
 recordings/
 logs/
 scenes/
-certs/
 
 # gsplat's examples folder, fetched for running on one computer
 third_party/

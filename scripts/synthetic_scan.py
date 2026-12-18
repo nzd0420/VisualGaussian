@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send a made-up scan to a running viewer server and watch it train: a check of the
+"""Send a made-up scan to a running backend and watch it train: a check of the
 whole path (upload, pose conversion, training, the frame stream) with no headset.
 
     python3 scripts/synthetic_scan.py http://127.0.0.1:8090
@@ -192,7 +192,7 @@ def read_exact(stream, count: int) -> bytes:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("base", help="the viewer server, e.g. http://127.0.0.1:8090")
+    parser.add_argument("base", help="the backend's address, e.g. http://127.0.0.1:8090")
     parser.add_argument("--photos", type=int, default=40, help="photos per camera")
     parser.add_argument("--size", type=int, default=1024, help="photo width and height")
     parser.add_argument("--steps", type=int, default=3000, help="training steps")

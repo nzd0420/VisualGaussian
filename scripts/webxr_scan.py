@@ -1,19 +1,23 @@
-"""Turn a scan made inside the WebXR viewer into a scene the training server can load.
+"""Turn a scan from the headset into a scene the training server can load.
 
-The viewer sends passthrough camera frames while its AR session runs, then the headset's
-pose history. Here each frame gets the camera pose it was taken from, the result is
-written as a COLMAP workspace, copied to the GPU machine, and training is started.
+The app sends passthrough camera photos as it takes them, then the head's pose history.
+Here each photo gets the camera pose it was taken from, the result is written as a
+COLMAP workspace into scenes/, where the training server on this computer reads it, and
+training is started.
 
-Because the poses come from the same AR session that later displays the result, the
-trained Gaussians are already in the viewer's coordinates: they appear where the real
+Because the poses come from the same tracking that later displays the result, the
+trained Gaussians are already in the headset's coordinates: they appear where the real
 things are, with nothing to line up.
 
-Coordinates. WebXR and three.js: x right, y up, z towards the viewer. COLMAP world and
-OpenCV cameras: x right, y down, z forward. The two differ by FLIP = diag(1, -1, -1),
-for the world and for the camera axes alike.
+Coordinates. A scan arrives in WebXR's axes, which are three.js's too (x right, y up, z
+towards the viewer): the first sender was a WebXR page, which is where this module's
+name comes from, and the app sends the same. COLMAP world and OpenCV cameras: x right,
+y down, z forward. The two differ by FLIP = diag(1, -1, -1), for the world and for the
+camera axes alike.
 
-The lens-to-head convention follows scripts/quest_to_colmap.py, which was checked against
-real OpenQuestCapture recordings from the same headset.
+The lens-to-head convention is that of OpenQuestCapture's quest-3d-reconstruction
+scripts (THIRD_PARTY_NOTICES.md), checked against real OpenQuestCapture recordings from
+the same headset.
 
 Needs numpy only.
 """
@@ -26,7 +30,6 @@ import math
 import os
 import shutil
 import struct
-import subprocess
 import sys
 import threading
 import time
@@ -40,16 +43,16 @@ sys.path.insert(0, str(ROOT / "server"))
 from growth import borne_out, pair_depths  # noqa: E402  (numpy only, as this is)
 
 CAPTURES = ROOT / "captures"
-SCENES = ROOT / "scenes"  # with no GPU machine: the local training server's --scenes-dir
+SCENES = ROOT / "scenes"  # the training server's --scenes-dir
 
 
 def settings() -> dict:
-    """Where the GPU machine is: scripts/local.env, overridden by the environment.
+    """This computer's own settings: scripts/local.env, overridden by the environment.
 
-    GPU_HOST is its SSH alias, GPU_DIR the project folder on it (see local.env.example).
-    ACCESS_TOKEN, when set, is what every request to the viewer's server must carry.
+    ACCESS_TOKEN, when set, is what every request to the backend must carry. Whatever
+    else the file holds comes with it (see local.env.example).
     """
-    values = {"GPU_HOST": "", "GPU_DIR": "live-splat", "ACCESS_TOKEN": ""}
+    values = {"ACCESS_TOKEN": ""}
     path = Path(__file__).with_name("local.env")
     if path.exists():
         for line in path.read_text().splitlines():
@@ -135,8 +138,8 @@ class Lens:
         # each photo; without them, those of the headset the project was made with.
         self.pose_from = "headset" if pose else "calibration file"
         t, r = (pose["lens_t"], pose["lens_r"]) if pose else (calibration["translation"], calibration["rotation"])
-        # Reuses the lens-pose conversion in quest_to_colmap.py, adapted from
-        # quest-3d-reconstruction under MIT. See THIRD_PARTY_NOTICES.md.
+        # The lens-pose conversion is adapted from quest-3d-reconstruction, under MIT.
+        # See THIRD_PARTY_NOTICES.md.
         self.t_head = np.array([t[0], t[1], -t[2]])
         self.R_head = quat_to_matrix((-r[0], -r[1], r[2], r[3])).T @ np.diag([1.0, -1.0, -1.0])
 
@@ -444,7 +447,7 @@ FIRST_POINTS = 40000
 
 
 def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: float,
-                    window_ms: float = 200.0, copy_images: bool = True,
+                    window_ms: float = 200.0,
                     until_ms: float | None = None, later: tuple | None = None,
                     track: bool = False, depth: bool = True) -> dict:
     """Pair every received frame with its camera pose and write the COLMAP workspace.
@@ -480,8 +483,7 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
             continue
         R, C = lenses[ids[side]].pose(*head)
         name = f"{side}_{record['n']:04d}.jpg"
-        if copy_images:
-            shutil.copyfile(scan_dir / "frames" / name, out / "images" / name)
+        shutil.copyfile(scan_dir / "frames" / name, out / "images" / name)
         frames.append((name, ids[side], R, C))
         times[name] = record["t"]
     if len(frames) < 8:
@@ -517,14 +519,14 @@ def build_workspace(scan_dir: Path, out: Path, calibration: dict, latency_ms: fl
 
     cams = np.stack([frame[3] for frame in frames])
     summary = {
-        "source": "WebXR scan", "frames": len(frames), "dropped": dropped,
+        "source": "headset scan", "frames": len(frames), "dropped": dropped,
         "latency_ms": latency_ms, "points": int(len(points)), "points_from": seeded,
         "lens_pose": next(iter(lenses.values())).pose_from if lenses else "",
         "points_sensed": int(sensed),
         "depth_captures": len(captures),
         "coloured_points": int((colours != 128).any(axis=1).sum()),
         "camera_extent_m": np.round(cams.max(0) - cams.min(0), 2).tolist(),
-        # The scene is already in the AR session's coordinates: nothing to line up.
+        # The scene is already in the headset's coordinates: nothing to line up.
         "anchored": True,
         "world": "COLMAP; y down (gravity), metres; three.js world times diag(1, -1, -1)",
     }
@@ -561,16 +563,6 @@ def photo_poses(scan_dir: Path, calibration: dict, latency_ms: float, side: str 
         return {"photos": [], "fov": 0.0}
     fov = float(np.degrees(2 * np.arctan(lens.height / 2 / lens.fy)))
     return {"photos": photos, "fov": fov}
-
-
-def lens_in_head(calibration: dict, width: int, height: int, side: str = "left") -> dict:
-    """Where one camera sits on the head, in three.js axes, and its vertical field of view
-    for an image of this size: a headset page can draw the scene as that camera sees it."""
-    lens = Lens(calibration[side], width, height)
-    R, C = lens.pose(np.eye(3), np.zeros(3))  # with the head at the origin, looking ahead
-    w, x, y, z = matrix_to_qvec(FLIP @ R @ FLIP)
-    fov = float(np.degrees(2 * np.arctan(height / 2 / lens.fy)))
-    return {"p": (FLIP @ C).tolist(), "q": [x, y, z, w], "fov": fov, "aspect": width / height}
 
 
 def first_points(summary: dict) -> dict:
@@ -720,12 +712,11 @@ class TopUp:
 
 
 class Scans:
-    """Receives scans from the viewer and turns each into a training run."""
+    """Receives scans from the headset and turns each into a training run."""
 
-    def __init__(self, upstream_host: str, upstream_port: int, ssh_host: str, remote_dir: str,
+    def __init__(self, upstream_host: str, upstream_port: int,
                  latency_ms: float = 15.0, steps: int = 7000):
         self.upstream = (upstream_host, upstream_port)
-        self.ssh_host, self.remote_dir = ssh_host, remote_dir
         # A photo is taken about this long before its timestamp, measured with
         # scripts/calibrate_scan.py on a 139-photo walking scan: held-out PSNR was flat
         # from 0 to 30 ms (18.9, 18.8 dB) and fell beyond (17.8 at 60, 16.9 at 120).
@@ -885,8 +876,6 @@ class Scans:
         scan_dir = self._dir(scan_id)
         if not (scan_dir / "frames.jsonl").exists() or not (scan_dir / "poses.json").exists():
             raise ValueError(f"nothing is kept of a scan {scan_dir.name}")
-        if self.ssh_host:
-            raise ValueError("only where the training server reads this computer's files")
         threading.Thread(target=self._again, args=(scan_dir.name, options), daemon=True).start()
 
     def _again(self, scan_id: str, options: dict):
@@ -950,29 +939,19 @@ class Scans:
 
     def _process(self, scan_id: str, options: dict):
         try:
-            # With no GPU machine the training server runs here and reads scenes/ itself.
-            local = not self.ssh_host
             self.topup = None
             scan_dir = CAPTURES / scan_id
-            out = SCENES / scan_id if local else CAPTURES / f"{scan_id}_colmap"
+            out = SCENES / scan_id  # where the training server reads it
             self._set(scan_id, "building")
             summary = build_workspace(scan_dir, out, self.calibration,
                                       float(options.get("latency_ms", self.latency_ms)))
-            if not local:
-                self._set(scan_id, "uploading", frames=summary["frames"])
-                remote = f"{self.remote_dir}/scenes/{scan_id}"
-                subprocess.run(["ssh", "-o", "BatchMode=yes", self.ssh_host, f"mkdir -p {remote}"],
-                               check=True, timeout=60)
-                subprocess.run(["rsync", "-az", "--delete", f"{out}/", f"{self.ssh_host}:{remote}/"],
-                               check=True, timeout=900)
             self._set(scan_id, "starting", frames=summary["frames"])
             start = {"scene": scan_id, "max_steps": int(options.get("steps", self.steps)),
                      "record": bool(options.get("record", False))}
             if "cap" in options:  # the most Gaussians: the headset app's settings give it
                 start["cap"] = max(10_000, min(int(options["cap"]), 1_000_000))
-            # More photos while it trains: only when the training server reads this
-            # computer's own files, which is where the photos are put for it.
-            grow = bool(options.get("topup")) and local
+            # More photos may follow while it trains (TopUp).
+            grow = bool(options.get("topup"))
             if grow:
                 start["grow"] = True
             body = json.dumps(start)

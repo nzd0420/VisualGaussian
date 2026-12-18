@@ -14,7 +14,7 @@ namespace Darkroom
     /// The hologram on a table top is on the menu only: on A it was switched by accident,
     /// and the whole scene shrank away from round the wearer.
     ///
-    /// At room scale the two are never shown one over the other, as in the web viewer: going
+    /// At room scale the two are never shown one over the other: going
     /// to the reconstruction, the room first goes black, then the Gaussians appear; coming
     /// back, the other way round. The table-top hologram just stands in the real room.
     ///
