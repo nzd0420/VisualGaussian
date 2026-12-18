@@ -344,10 +344,7 @@ viewer/                 dashboard.html, dashboard.js: the backend's own page, fo
                         the rest: the WebXR page the project began with (docs/web-viewer.md)
   vendor/               three.js r180 and Spark 2.4.0
 docs/                   see "How it works"
-demo/                   how the demo footage was made: offline renders, shots, the cut
 ```
-
-`demo/` is not needed to run anything; see [demo/README.md](demo/README.md).
 
 ## Limitations
 

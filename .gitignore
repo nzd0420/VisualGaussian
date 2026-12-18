@@ -20,10 +20,7 @@ certs/
 # gsplat's examples folder, fetched for running on one computer
 third_party/
 
-# Demo video material: clips, renders and finished cuts are large and stay local
-demo/footage/
-demo/renders/
-demo/out/
+# Video and sound files are large and stay local
 *.mp4
 *.wav
 

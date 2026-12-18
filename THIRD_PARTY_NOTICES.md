@@ -25,5 +25,5 @@ The licenses below apply to the identified third-party components and the code a
 | Upstream | Darkroom files and changes | License and copyright notice |
 | --- | --- | --- |
 | [Spark 2.4.0](https://github.com/sparkjsdev/spark/tree/v2.4.0) | `app/Assets/Darkroom/Splats.shader` ports the splat projection from GLSL to Unity HLSL. `server/live_server.py` packs splats in Spark's format using PyTorch. | [MIT](viewer/vendor/licenses/spark-2.4.0.txt) |
-| [gsplat 1.5.3](https://github.com/nerfstudio-project/gsplat/tree/v1.5.3) | `server/live_server.py` and `demo/render/render_walk.py` adapt initialization, training, and MCMC operations for incremental capture and recorded walkthroughs. | [Apache-2.0](viewer/vendor/licenses/gsplat-1.5.3.txt) |
+| [gsplat 1.5.3](https://github.com/nerfstudio-project/gsplat/tree/v1.5.3) | `server/live_server.py` adapts initialization, training, and MCMC operations for incremental capture. | [Apache-2.0](viewer/vendor/licenses/gsplat-1.5.3.txt) |
 | [quest-3d-reconstruction at `f5f3130`](https://github.com/samuelm2/quest-3d-reconstruction/tree/f5f3130) | `scripts/quest_to_colmap.py` and `scripts/webxr_scan.py` adapt the headset lens-pose conversion for Darkroom's coordinate systems. | [MIT](viewer/vendor/licenses/quest-3d-reconstruction-f5f3130.txt) |

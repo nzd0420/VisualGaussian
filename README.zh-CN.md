@@ -214,10 +214,7 @@ viewer/                 dashboard.html、dashboard.js:后端自己的面板,给�
                         其余:项目最初的 WebXR 网页版(docs/web-viewer.zh-CN.md)
   vendor/               three.js r180 和 Spark 2.4.0
 docs/                   见"工作原理"
-demo/                   演示素材是怎么做的:离线渲染、镜头、剪辑
 ```
-
-运行项目不需要 `demo/`,说明见 [demo/README.md](demo/README.md)。
 
 ## 局限
 
