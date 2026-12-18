@@ -46,7 +46,7 @@ Quest 3: app/ 里的原生 app (Unity)            一台带 NVIDIA 显卡的电�
 - [docs/headset-app.zh-CN.md](docs/headset-app.zh-CN.md):头显 app,在它上面测到的数字,以及每个做法的原因
 - [docs/pipeline.zh-CN.md](docs/pipeline.zh-CN.md):从一张照片到一帧高斯,逐环节讲解
 - [docs/api.zh-CN.md](docs/api.zh-CN.md):两个服务的接口和帧格式
-- [docs/deployment.zh-CN.md](docs/deployment.zh-CN.md):让后端一直在线,放在自己的电脑上或租来的实例上
+- [docs/deployment.zh-CN.md](docs/deployment.zh-CN.md):让后端在自己的电脑上一直在线
 - [docs/online-reconstruction-plan.zh-CN.md](docs/online-reconstruction-plan.zh-CN.md):边走边补拍的设计,以及每个数字背后的实验
 - [docs/development-history.zh-CN.md](docs/development-history.zh-CN.md):项目的开发历程和遇到的困难
 
@@ -135,7 +135,7 @@ python scripts/run_local.py --public      # 在 6006 端口提供普通 HTTP,要
 tailscale funnel --bg 6006                # 给这个端口一个固定的 HTTPS 地址
 ```
 
-第一次运行会生成一个访问令牌,写进 `scripts/local.env` 的 `ACCESS_TOKEN`;`tailscale funnel status` 显示地址。每个请求都必须带令牌。一个令牌对应一个用户:同一时间只有一个训练,拿到令牌的人能看到所有扫描。其余的在 [docs/deployment.zh-CN.md](docs/deployment.zh-CN.md):每次登录自动启动、崩溃后重启、自己取新提交,以及改放在租来的 GPU 实例上。
+第一次运行会生成一个访问令牌,写进 `scripts/local.env` 的 `ACCESS_TOKEN`;`tailscale funnel status` 显示地址。每个请求都必须带令牌。一个令牌对应一个用户:同一时间只有一个训练,拿到令牌的人能看到所有扫描。其余的在 [docs/deployment.zh-CN.md](docs/deployment.zh-CN.md):每次登录自动启动、崩溃后重启、自己取新提交。
 
 不用头显检查一个运行中的后端:向它发送一次光线追踪合成的扫描,走的是同样的上传、转换、训练和帧流:
 
@@ -204,7 +204,6 @@ scripts/
   app_check.py          在 Unity 编辑器里对着一台服务器运行 app 的渲染器
   pose_check.py         把一次扫描的位姿和照片画面本身(特征匹配)对照
   calibrate_scan.py     在一次录下的扫描上测量相机与位姿的时间差
-  deploy_cloud.sh, setup_cloud.sh    把后端放到云 GPU 实例上
   local.env.example     复制成 local.env:你自己的地址和访问令牌(不被跟踪)
   hooks/pre-push        拒绝带着你的地址或令牌的推送
 viewer/                 dashboard.html、dashboard.js:后端自己的面板,给电脑屏幕看的

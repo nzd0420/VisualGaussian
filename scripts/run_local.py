@@ -9,8 +9,8 @@ README):
 
 Without --public only this computer itself is served: enough for the Unity editor, and
 for a check such as scripts/synthetic_scan.py. --public is for a headset: plain HTTP on
-port 6006, for Tailscale Funnel or a cloud instance's gateway to publish as HTTPS, and
-every request must carry the access token (see scripts/dev_proxy.py).
+port 6006, for Tailscale Funnel to publish as HTTPS, and every request must carry the
+access token (see scripts/dev_proxy.py).
 
 Scans are written to scenes/ and trained from there; recorded runs go to recordings/.
 Ctrl-C stops both.
@@ -30,9 +30,8 @@ def main():
     parser.add_argument("--port", type=int, default=0,
                         help="the port scans arrive on (default 8090, or 6006 with --public)")
     parser.add_argument("--public", action="store_true",
-                        help="serve a headset through something that adds HTTPS (Tailscale Funnel, "
-                             "a cloud instance's gateway): plain HTTP on every address, access "
-                             "token required")
+                        help="serve a headset through something that adds HTTPS (Tailscale "
+                             "Funnel): plain HTTP on every address, access token required")
     parser.add_argument("--train-port", type=int, default=8765)
     parser.add_argument("--gsplat-examples", default=str(ROOT / "third_party" / "gsplat" / "examples"),
                         help="gsplat's examples/ folder, for its COLMAP parser")

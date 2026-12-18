@@ -46,7 +46,7 @@ Quest 3 (Unity 原生 app)            RTX 4060 笔记本 (Tailscale Funnel, HTTP
 
 **当时的结果:** 138 张照片、15,000 步,留出视角 26.1 dB;一个 4.7 × 2.5 米的房间 10,000 步后 23.6 dB。(这两个数字是按旧量法量的,偏高,见 4.4。)
 
-网页版的代码(`viewer/index.html`、`main.js`、`mirror.html`),以及它那套"电脑经 SSH 连另一台 GPU 机器"的脚本和做演示视频的 `demo/`,已经不在最新的提交里:都留在仓库历史中,到 v3.5 为止。
+网页版的代码(`viewer/index.html`、`main.js`、`mirror.html`),以及它那套"电脑经 SSH 连另一台 GPU 机器"的脚本和做演示视频的 `demo/`,已经不在最新的提交里:都留在仓库历史中,到 v3.5 为止。往云 GPU 实例上部署的两个脚本(`scripts/deploy_cloud.sh`、`setup_cloud.sh`)和当时在实例上量的数字(`docs/deployment` 的最后一节)也一样,到提交 `2ec26a1` 为止:那台实例 12 月 2 日就停用了,之后脚本没有再对着真实实例跑过。
 
 ## 4. 阶段二:从网页到原生 app,从别人的 GPU 到自己的笔记本
 

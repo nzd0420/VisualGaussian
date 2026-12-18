@@ -10,7 +10,7 @@ training scene), follows the training through /api/*, and the backend's own page
     python3 scripts/dev_proxy.py --public --port 6006   # every address, token required
 
 --public is for something in front of it that adds HTTPS and gives it an address a
-headset reaches: Tailscale Funnel, or a cloud GPU instance's public port. Then every
+headset reaches, which is what Tailscale Funnel does. Then every
 request must carry the access token (ACCESS_TOKEN in scripts/local.env, made on the
 first run): the app sends `Authorization: Bearer <token>`, a browser is asked for it
 once and keeps it in a cookie.

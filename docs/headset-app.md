@@ -384,7 +384,7 @@ Unity" screen: it comes before passthrough does, and the boundary showed for as 
 it stayed. The headset's own loading screen is set to show the room as well.
 
 On a Quest 3 (72 Hz, each eye 1176x1232, which is 0.7 of full size),
-following a 5000-step run of a synthetic scan on the cloud instance from its first frame:
+following a 5000-step run of a synthetic scan on a rented GPU instance from its first frame:
 
 | | |
 |---|---|
@@ -410,7 +410,7 @@ The app logs its numbers once a second: `adb logcat -s Unity | grep darkroom`.
 
 `python3 scripts/app_check.py` runs it from the command line against a server: it trains
 a synthetic scan, follows the stream and compares pictures of the result with ray-traced
-ones of the same room. On an Apple M3, following a 3000-step run on the cloud instance:
+ones of the same room. On an Apple M3, following a 3000-step run on a rented GPU instance:
 281,553 Gaussians, 115,000 of them in view, sorted in 4.7 ms; a frame of that size is
 inflated and applied in 30 ms on a worker thread; the wall agrees with the ray-traced
 picture to 20.3 dB (the server's own held-out figure for that model is 21.9 dB; mirrored,

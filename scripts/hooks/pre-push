@@ -14,10 +14,11 @@ root=$(git rev-parse --show-toplevel)
 secrets=$(mktemp)
 trap 'rm -f "$secrets"' EXIT
 {
-  # ACCESS_TOKEN and the hosts in CLOUD_URL, CLOUD_HOST and GPU_HOST, commented out or not
+  # ACCESS_TOKEN and the host in BACKEND_URL, commented out or not; also the hosts
+  # under the names an older settings file may still have (CLOUD_URL, CLOUD_HOST, GPU_HOST)
   if [ -f "$root/scripts/local.env" ]; then
     sed -n -E 's/^#? *ACCESS_TOKEN=//p' "$root/scripts/local.env"
-    sed -n -E 's/^#? *(CLOUD_URL|CLOUD_HOST|GPU_HOST)=//p' "$root/scripts/local.env" \
+    sed -n -E 's/^#? *(BACKEND_URL|CLOUD_URL|CLOUD_HOST|GPU_HOST)=//p' "$root/scripts/local.env" \
       | sed -E 's#^[a-z]+://##; s#^[^@/]*@##; s#[:/].*$##'
   fi
   if [ -f "$root/app/Assets/Resources/darkroom.json" ]; then

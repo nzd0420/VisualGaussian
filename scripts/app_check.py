@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the headset app's renderer and stream client on this computer, with no headset.
 
-    python3 scripts/app_check.py                      # server from CLOUD_URL in local.env
+    python3 scripts/app_check.py                      # server from BACKEND_URL in local.env
     python3 scripts/app_check.py http://127.0.0.1:8090 --scene scan-synthetic-141444
 
 Runs the Unity editor from the command line (app/Assets/Editor/StreamCapture.cs): it starts
@@ -11,9 +11,9 @@ the same room from the same camera. A wall that agrees to about 20 dB after 3000
 means decoding, projection, sorting and the scene's placement are right; a mirrored or
 misplaced scene scores under 12.
 
-The server needs a scan made by scripts/synthetic_scan.py (the newest is used). The access
-token comes from ACCESS_TOKEN, or is read over SSH from the instance in CLOUD_HOST.
-Needs numpy, Pillow and the Unity editor the project was made with (macOS paths).
+The server needs a scan made by scripts/synthetic_scan.py (the newest is used). Its
+address and access token come from scripts/local.env or the environment (BACKEND_URL,
+ACCESS_TOKEN). Needs numpy, Pillow and the Unity editor the project was made with.
 """
 import argparse
 import io
@@ -36,19 +36,6 @@ from webxr_scan import ROOT, settings  # noqa: E402
 
 SIZE, FIELD_OF_VIEW = 1024, 73.0  # as in StreamCapture.cs
 WALL_ROWS = slice(300, 900)  # the scan's cameras never saw the ceiling
-
-
-def access_token(env: dict) -> str:
-    if env.get("ACCESS_TOKEN"):
-        return env["ACCESS_TOKEN"]
-    if not env.get("CLOUD_HOST"):
-        return ""
-    folder = env.get("CLOUD_DIR") or "/root/autodl-tmp/darkroom"
-    found = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-p", env.get("CLOUD_PORT") or "22", env["CLOUD_HOST"],
-         f"grep '^ACCESS_TOKEN=' {folder}/scripts/local.env | cut -d= -f2"],
-        capture_output=True, text=True, timeout=60)
-    return found.stdout.strip()
 
 
 def unity_editor() -> Path:
@@ -77,17 +64,17 @@ def psnr(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def main():
-    env = {**settings(), **{k: v for k, v in os.environ.items() if k.startswith(("CLOUD_", "ACCESS_"))}}
+    env = {**settings(), **{k: os.environ[k] for k in ("BACKEND_URL", "ACCESS_TOKEN") if os.environ.get(k)}}
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("server", nargs="?", default=env.get("CLOUD_URL", ""),
-                        help="the backend's address (default: CLOUD_URL in scripts/local.env)")
+    parser.add_argument("server", nargs="?", default=env.get("BACKEND_URL", ""),
+                        help="the backend's address (default: BACKEND_URL in scripts/local.env)")
     parser.add_argument("--scene", default="", help="a scan made by synthetic_scan.py")
     parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--out", default="", help="folder for the pictures (default: a temporary one)")
     args = parser.parse_args()
     if not args.server:
-        sys.exit("No server: give its address, or set CLOUD_URL in scripts/local.env")
-    token = access_token(env)
+        sys.exit("No server: give its address, or set BACKEND_URL in scripts/local.env")
+    token = env.get("ACCESS_TOKEN", "")
     if not args.scene:
         request = urllib.request.Request(args.server.rstrip("/") + "/api/status")
         if token:

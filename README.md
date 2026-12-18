@@ -108,7 +108,7 @@ More on each of these:
 - [docs/headset-app.md](docs/headset-app.md): the app, what was measured on it, and why it does what it does
 - [docs/pipeline.md](docs/pipeline.md): the path from a photo to a frame of Gaussians, stage by stage
 - [docs/api.md](docs/api.md): the two servers' routes and the frame format
-- [docs/deployment.md](docs/deployment.md): keeping a backend running, on your own computer or a rented one
+- [docs/deployment.md](docs/deployment.md): keeping a backend running on your own computer
 - [docs/online-reconstruction-plan.zh-CN.md](docs/online-reconstruction-plan.zh-CN.md) (Chinese): the design of walking on, and every experiment behind its numbers
 - [docs/development-history.zh-CN.md](docs/development-history.zh-CN.md) (Chinese): how the project went, and what was hard
 
@@ -250,8 +250,8 @@ The first run makes an access token and writes it to `scripts/local.env` as
 `ACCESS_TOKEN`; `tailscale funnel status` shows the address. Every request must carry the
 token. It is one token for one user: there is a single training run at a time, and
 whoever has the token sees every scan. [docs/deployment.md](docs/deployment.md) has the
-rest: starting it at every login, restarting it after a crash, taking new commits by
-itself, and running it on a rented GPU instance instead. For a backend started this way,
+rest: starting it at every login, restarting it after a crash, and taking new commits
+by itself. For a backend started this way,
 `python scripts/pair_code.py` shows the pairing code (`pip install segno`), and the
 backend's own page is at `http://localhost:6006/dashboard.html`, which asks for the token
 once.
@@ -334,7 +334,6 @@ scripts/
   app_check.py          run the app's renderer in the Unity editor against a server
   pose_check.py         sets a scan's poses beside what its pictures say (feature matches)
   calibrate_scan.py     measures the camera-to-pose time offset on a recorded scan
-  deploy_cloud.sh, setup_cloud.sh    put the backend on a cloud GPU instance
   local.env.example     copy to local.env: your own addresses and access token (not tracked)
   hooks/pre-push        refuses a push that carries your address or token
 viewer/                 dashboard.html, dashboard.js: the backend's own page, for the computer's screen

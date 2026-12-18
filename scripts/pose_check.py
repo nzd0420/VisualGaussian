@@ -21,7 +21,7 @@ are 0.6 degrees out, two taken 8 minutes apart 1.2, either way. That is the head
 drift over a walk, which no moment mends.
 
 Needs numpy and opencv (with SIFT; 4.11 was used, 5.1's findEssentialMat fails on these). The backend's address and token are read from
-scripts/local.env (CLOUD_URL, ACCESS_TOKEN) or the environment.
+scripts/local.env (BACKEND_URL, ACCESS_TOKEN) or the environment.
 """
 import argparse, json, os, sys, tempfile, urllib.request
 from pathlib import Path
@@ -44,14 +44,14 @@ env = Path(__file__).with_name("local.env")
 if env.exists():
     for line in env.read_text().splitlines():
         key, _, value = line.partition("=")
-        if key.strip() in ("CLOUD_URL", "ACCESS_TOKEN") and key.strip() not in os.environ:
+        if key.strip() in ("BACKEND_URL", "ACCESS_TOKEN") and key.strip() not in os.environ:
             os.environ[key.strip()] = value.strip().strip('"')
 scan, lats, most = args.scan, [float(x) for x in args.latencies.split(",")], args.pairs
 kept = Path(tempfile.gettempdir()) / "darkroom-pose-check" / scan
 kept.mkdir(parents=True, exist_ok=True)
 
 def fetch(path):
-    request = urllib.request.Request(os.environ["CLOUD_URL"] + path, headers={"Authorization": "Bearer " + os.environ["ACCESS_TOKEN"]})
+    request = urllib.request.Request(os.environ["BACKEND_URL"] + path, headers={"Authorization": "Bearer " + os.environ["ACCESS_TOKEN"]})
     for _ in range(5):
         try:
             return urllib.request.urlopen(request, timeout=60).read()
